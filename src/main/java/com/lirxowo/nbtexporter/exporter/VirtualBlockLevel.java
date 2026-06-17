@@ -40,6 +40,8 @@ public class VirtualBlockLevel extends WrappedLevel {
     @Getter
     private final List<Entity> renderedEntities = new ArrayList<>();
 
+    private int nextEntityId = 1;
+
     public VirtualBlockLevel(Level level, Map<BlockPos, BlockState> blocks, Map<BlockPos, CompoundTag> tag) {
         super(level);
         this.blocks = blocks;
@@ -113,7 +115,8 @@ public class VirtualBlockLevel extends WrappedLevel {
 
         for (StructureScene.EntityInfo info : filtered) {
             try {
-                Entity entity = EntityType.loadEntityRecursive(info.nbt(), this, new EntitySpawnRequest(EntitySpawnReason.LOAD, false), loadedEntity -> {
+                Entity entity = EntityType.loadEntityRecursive(info.nbt(), this, new EntitySpawnRequest(EntitySpawnReason.LOAD, true), loadedEntity -> {
+                    loadedEntity.setId(nextEntityId++);
                     Vec3 pos = info.pos();
                     loadedEntity.snapTo(pos.x, pos.y, pos.z, loadedEntity.getYRot(), loadedEntity.getXRot());
                     loadedEntity.setDeltaMovement(Vec3.ZERO);

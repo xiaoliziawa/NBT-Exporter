@@ -66,11 +66,15 @@ import org.lwjgl.system.MemoryStack;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.EnumMap;
+import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalDouble;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -87,6 +91,9 @@ public class StructureRenderer implements AutoCloseable {
 
     private final Map<ChunkSectionLayer, LayerMesh> blockMeshes = new EnumMap<>(ChunkSectionLayer.class);
     private boolean meshesBuilt;
+
+    private final Set<BlockEntity> failedBlockEntities = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<Entity> failedEntities = Collections.newSetFromMap(new IdentityHashMap<>());
 
     private final ProjectionMatrixBuffer projectionBuffer = new ProjectionMatrixBuffer("nbtexporter");
     private final GpuBuffer lightsBuffer;
@@ -369,6 +376,12 @@ public class StructureRenderer implements AutoCloseable {
     }
 
     private void renderFeatures(Minecraft mc) {
+        List<BlockEntity> blockEntities = virtualLevel.getRenderedBlockEntities();
+        List<Entity> entities = virtualLevel.getRenderedEntities();
+        if (blockEntities.isEmpty() && entities.isEmpty()) {
+            return;
+        }
+
         RenderSystem.setShaderLights(lightsBuffer.slice(0, Lighting.UBO_SIZE));
         FeatureRenderDispatcher featureDispatcher = mc.gameRenderer.featureRenderDispatcher();
         SubmitNodeStorage submitNodeStorage = new SubmitNodeStorage();
@@ -380,7 +393,10 @@ public class StructureRenderer implements AutoCloseable {
         //noinspection DataFlowIssue
         entityDispatcher.prepare(mc.gameRenderer.mainCamera(), null);
 
-        for (BlockEntity blockEntity : virtualLevel.getRenderedBlockEntities()) {
+        for (BlockEntity blockEntity : blockEntities) {
+            if (failedBlockEntities.contains(blockEntity)) {
+                continue;
+            }
             try {
                 BlockEntityRenderState state = beDispatcher.tryExtractRenderState(blockEntity, 0f, null, false);
                 if (state == null) {
@@ -391,17 +407,22 @@ public class StructureRenderer implements AutoCloseable {
                 PoseStack pose = new PoseStack();
                 pose.translate(pos.getX() + camOffX, pos.getY() + camOffY, pos.getZ() + camOffZ);
                 beDispatcher.submit(state, pose, submitNodeStorage, cameraState);
-            } catch (Exception ignored) {
+            } catch (Exception exception) {
+                failedBlockEntities.add(blockEntity);
             }
         }
 
-        for (Entity entity : virtualLevel.getRenderedEntities()) {
+        for (Entity entity : entities) {
+            if (failedEntities.contains(entity)) {
+                continue;
+            }
             try {
                 EntityRenderState state = entityDispatcher.extractEntity(entity, 0f);
                 state.lightCoords = LightCoordsUtil.FULL_BRIGHT;
                 PoseStack pose = new PoseStack();
                 entityDispatcher.submit(state, cameraState, entity.getX() + camOffX, entity.getY() + camOffY, entity.getZ() + camOffZ, pose, submitNodeStorage);
-            } catch (Exception ignored) {
+            } catch (Exception exception) {
+                failedEntities.add(entity);
             }
         }
 
