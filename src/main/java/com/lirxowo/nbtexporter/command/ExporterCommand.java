@@ -23,7 +23,7 @@ public class ExporterCommand {
         CommandDispatcher<CommandSourceStack> dispatcher = event.getDispatcher();
         Minecraft minecraft = Minecraft.getInstance();
         dispatcher.register(Commands.literal("nbtexporter").then(Commands.literal("export").executes(_ -> {
-            minecraft.execute(() -> minecraft.setScreen(new StructureExportScreen()));
+            minecraft.execute(() -> minecraft.gui.setScreen(new StructureExportScreen()));
             return 1;
         }).then(Commands.argument("file", StringArgumentType.string()).suggests((_, builder) -> {
             Path schematicsDir = minecraft.gameDirectory.toPath().resolve("schematics");
@@ -39,7 +39,7 @@ public class ExporterCommand {
             return builder.buildFuture();
         }).executes(context -> {
             String file = StringArgumentType.getString(context, "file");
-            minecraft.execute(() -> minecraft.setScreen(new StructureExportScreen(file)));
+            minecraft.execute(() -> minecraft.gui.setScreen(new StructureExportScreen(file)));
             return 1;
         }))));
     }

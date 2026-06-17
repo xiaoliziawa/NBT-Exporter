@@ -1,6 +1,9 @@
 package com.lirxowo.nbtexporter.exporter;
 
 import com.lirxowo.nbtexporter.NBTExporter;
+import com.mojang.blaze3d.GpuFormat;
+import com.mojang.blaze3d.IndexType;
+import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.ProjectionType;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
@@ -23,12 +26,12 @@ import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.DynamicUniforms;
+import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
 import net.minecraft.client.renderer.block.BlockModelLighter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
@@ -57,6 +60,7 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fStack;
 import org.joml.Vector3f;
+import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 
 import java.nio.ByteBuffer;
@@ -66,7 +70,7 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalDouble;
-import java.util.OptionalInt;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -128,7 +132,7 @@ public class StructureRenderer implements AutoCloseable {
         float aspect = (float) texWidth / texHeight;
 
         RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(
-                Objects.requireNonNull(previewTarget.getColorTexture()), 0, Objects.requireNonNull(previewTarget.getDepthTexture()), 1.0);
+                Objects.requireNonNull(previewTarget.getColorTexture()), new Vector4f(0f, 0f, 0f, 0f), Objects.requireNonNull(previewTarget.getDepthTexture()), 0.0);
 
         RenderSystem.backupProjectionMatrix();
         setupCamera(rotX, rotY, zoom, panX, panY, aspect);
@@ -147,7 +151,7 @@ public class StructureRenderer implements AutoCloseable {
             if (previewTarget != null) {
                 previewTarget.destroyBuffers();
             }
-            previewTarget = new TextureTarget("nbtexporter_preview", width, height, true);
+            previewTarget = new TextureTarget("nbtexporter_preview", width, height, true, GpuFormat.RGBA8_UNORM);
             previewTexWidth = width;
             previewTexHeight = height;
         }
@@ -157,7 +161,7 @@ public class StructureRenderer implements AutoCloseable {
         Minecraft mc = Minecraft.getInstance();
         float aspect = (float) mc.getWindow().getGuiScaledWidth() / mc.getWindow().getGuiScaledHeight();
 
-        int maxSize = Math.min(resolution, RenderSystem.getDevice().getMaxTextureSize());
+        int maxSize = Math.min(resolution, RenderSystem.getDevice().getDeviceInfo().limits().maxTextureSize());
         int exportWidth;
         int exportHeight;
         if (aspect >= 1.0f) {
@@ -170,7 +174,7 @@ public class StructureRenderer implements AutoCloseable {
 
         TextureTarget fbo;
         try {
-            fbo = new TextureTarget("nbtexporter_export", exportWidth, exportHeight, true);
+            fbo = new TextureTarget("nbtexporter_export", exportWidth, exportHeight, true, GpuFormat.RGBA8_UNORM);
         } catch (Exception | OutOfMemoryError error) {
             NBTExporter.LOGGER.error("Export failed: resolution {}x{} is too large", exportWidth, exportHeight, error);
             onError.accept(new RuntimeException("Resolution too large. Try a smaller value."));
@@ -179,7 +183,7 @@ public class StructureRenderer implements AutoCloseable {
 
         GpuTexture colorTexture = Objects.requireNonNull(fbo.getColorTexture());
         GpuTexture depthTexture = Objects.requireNonNull(fbo.getDepthTexture());
-        RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(colorTexture, 0, depthTexture, 1.0);
+        RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(colorTexture, new Vector4f(0f, 0f, 0f, 0f), depthTexture, 0.0);
 
         RenderSystem.backupProjectionMatrix();
         setupCamera(rotX, rotY, zoom, panX, panY, aspect);
@@ -196,11 +200,12 @@ public class StructureRenderer implements AutoCloseable {
         float dim = Math.max(scene.getMaxDimension(), 1f);
         float orthoRange = dim / zoom * ORTHO_FACTOR;
 
-        Matrix4f ortho = new Matrix4f().ortho(-orthoRange * aspect, orthoRange * aspect, -orthoRange, orthoRange, ORTHO_NEAR, ORTHO_FAR);
+        boolean zZeroToOne = RenderSystem.getDevice().getDeviceInfo().isZZeroToOne();
+        Matrix4f ortho = new Matrix4f().ortho(-orthoRange * aspect, orthoRange * aspect, -orthoRange, orthoRange, ORTHO_FAR, ORTHO_NEAR, zZeroToOne);
         GpuBufferSlice slice = projectionBuffer.getBuffer(ortho);
         RenderSystem.setProjectionMatrix(slice, ProjectionType.ORTHOGRAPHIC);
 
-        Vec3 camPos = Minecraft.getInstance().gameRenderer.getMainCamera().position();
+        Vec3 camPos = Minecraft.getInstance().gameRenderer.mainCamera().position();
         camBlockX = Mth.floor(camPos.x);
         camBlockY = Mth.floor(camPos.y);
         camBlockZ = Mth.floor(camPos.z);
@@ -295,7 +300,7 @@ public class StructureRenderer implements AutoCloseable {
                             sortState = mesh.sortQuads(sortScratch, VertexSorting.DISTANCE_TO_ORIGIN);
                         }
                     }
-                    blockMeshes.put(entry.getKey(), new LayerMesh(vertices, mesh.drawState().indexCount(), mesh.drawState().mode(), sortState));
+                    blockMeshes.put(entry.getKey(), new LayerMesh(vertices, mesh.drawState().indexCount(), mesh.drawState().primitiveTopology(), sortState));
                 }
             }
         }
@@ -307,7 +312,7 @@ public class StructureRenderer implements AutoCloseable {
         BufferBuilder builder = builders.get(layer);
         if (builder == null) {
             ByteBufferBuilder byteBuffer = new ByteBufferBuilder(layer.bufferSize());
-            builder = new BufferBuilder(byteBuffer, VertexFormat.Mode.QUADS, layer.vertexFormat());
+            builder = new BufferBuilder(byteBuffer, PrimitiveTopology.QUADS, layer.vertexFormat());
             byteBuffers.put(layer, byteBuffer);
             builders.put(layer, builder);
         }
@@ -317,65 +322,67 @@ public class StructureRenderer implements AutoCloseable {
     private void drawLayer(Minecraft mc, RenderTarget target, ChunkSectionLayer layer, LayerMesh mesh, GpuTextureView atlasView, GpuSampler atlasSampler, int atlasWidth, int atlasHeight) {
         RenderPipeline pipeline = layer.pipeline();
 
-        GpuBuffer indices = null;
-        VertexFormat.IndexType indexType = null;
-        ByteBufferBuilder sortScratch = null;
-        ByteBufferBuilder.Result sortedIndices = null;
+        GpuBuffer indices;
+        IndexType indexType;
+        GpuBuffer sortedIndexBuffer = null;
         MeshData.SortState sortState = mesh.sortState();
         if (sortState != null) {
-            Vector3f eye = new Matrix4f(RenderSystem.getModelViewMatrix()).invert().transformPosition(new Vector3f());
-            sortScratch = ByteBufferBuilder.exactlySized(mesh.indexCount() * Integer.BYTES);
-            sortedIndices = sortState.buildSortedIndexBuffer(sortScratch, VertexSorting.byDistance(eye));
-            if (sortedIndices != null) {
-                indices = pipeline.getVertexFormat().uploadImmediateIndexBuffer(sortedIndices.byteBuffer());
-                indexType = sortState.indexType();
+            Vector3f eye = new Matrix4f(RenderSystem.getModelViewMatrixCopy()).invert().transformPosition(new Vector3f());
+            try (ByteBufferBuilder sortScratch = ByteBufferBuilder.exactlySized(mesh.indexCount() * Integer.BYTES)) {
+                ByteBufferBuilder.Result sortedIndices = sortState.buildSortedIndexBuffer(sortScratch, VertexSorting.byDistance(eye));
+                if (sortedIndices != null) {
+                    sortedIndexBuffer = RenderSystem.getDevice().createBuffer(() -> "nbtexporter-indices",
+                            GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST, sortedIndices.byteBuffer());
+                    sortedIndices.close();
+                }
             }
         }
-        if (indices == null) {
+        if (sortedIndexBuffer != null) {
+            indices = sortedIndexBuffer;
+            indexType = sortState.indexType();
+        } else {
             RenderSystem.AutoStorageIndexBuffer auto = RenderSystem.getSequentialBuffer(mesh.mode());
             indices = auto.getBuffer(mesh.indexCount());
             indexType = auto.type();
         }
 
         GpuBufferSlice chunkSection = RenderSystem.getDynamicUniforms().writeChunkSections(
-                new DynamicUniforms.ChunkSectionInfo(RenderSystem.getModelViewMatrix(), camBlockX, camBlockY, camBlockZ, 1.0f, atlasWidth, atlasHeight))[0];
+                new DynamicUniforms.ChunkSectionInfo(RenderSystem.getModelViewMatrixCopy(), camBlockX, camBlockY, camBlockZ, 1.0f, atlasWidth, atlasHeight))[0];
 
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                 () -> "nbtexporter",
-                Objects.requireNonNull(target.getColorTextureView()), OptionalInt.empty(),
+                Objects.requireNonNull(target.getColorTextureView()), Optional.empty(),
                 target.getDepthTextureView(), OptionalDouble.empty())) {
             pass.setPipeline(pipeline);
             RenderSystem.bindDefaultUniforms(pass);
             pass.setUniform("ChunkSection", chunkSection);
             pass.bindTexture("Sampler0", atlasView, atlasSampler);
             pass.bindTexture("Sampler2", mc.gameRenderer.lightmap(), RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
-            pass.setVertexBuffer(0, mesh.vertices());
+            pass.setVertexBuffer(0, mesh.vertices().slice());
             pass.setIndexBuffer(indices, indexType);
-            pass.drawIndexed(0, 0, mesh.indexCount(), 1);
+            pass.drawIndexed(mesh.indexCount(), 1, 0, 0, 0);
         } finally {
-            if (sortedIndices != null) {
-                sortedIndices.close();
-            }
-            if (sortScratch != null) {
-                sortScratch.close();
+            if (sortedIndexBuffer != null) {
+                sortedIndexBuffer.close();
             }
         }
     }
 
     private void renderFeatures(Minecraft mc) {
         RenderSystem.setShaderLights(lightsBuffer.slice(0, Lighting.UBO_SIZE));
-        FeatureRenderDispatcher featureDispatcher = mc.gameRenderer.getFeatureRenderDispatcher();
+        FeatureRenderDispatcher featureDispatcher = mc.gameRenderer.featureRenderDispatcher();
+        SubmitNodeStorage submitNodeStorage = new SubmitNodeStorage();
         CameraRenderState cameraState = buildCameraState();
 
         BlockEntityRenderDispatcher beDispatcher = mc.getBlockEntityRenderDispatcher();
         EntityRenderDispatcher entityDispatcher = mc.getEntityRenderDispatcher();
         beDispatcher.prepare(Vec3.ZERO);
         //noinspection DataFlowIssue
-        entityDispatcher.prepare(mc.gameRenderer.getMainCamera(), null);
+        entityDispatcher.prepare(mc.gameRenderer.mainCamera(), null);
 
         for (BlockEntity blockEntity : virtualLevel.getRenderedBlockEntities()) {
             try {
-                BlockEntityRenderState state = beDispatcher.tryExtractRenderState(blockEntity, 0f, null, null);
+                BlockEntityRenderState state = beDispatcher.tryExtractRenderState(blockEntity, 0f, null, false);
                 if (state == null) {
                     continue;
                 }
@@ -383,7 +390,7 @@ public class StructureRenderer implements AutoCloseable {
                 BlockPos pos = blockEntity.getBlockPos();
                 PoseStack pose = new PoseStack();
                 pose.translate(pos.getX() + camOffX, pos.getY() + camOffY, pos.getZ() + camOffZ);
-                beDispatcher.submit(state, pose, featureDispatcher.getSubmitNodeStorage(), cameraState);
+                beDispatcher.submit(state, pose, submitNodeStorage, cameraState);
             } catch (Exception ignored) {
             }
         }
@@ -393,14 +400,13 @@ public class StructureRenderer implements AutoCloseable {
                 EntityRenderState state = entityDispatcher.extractEntity(entity, 0f);
                 state.lightCoords = LightCoordsUtil.FULL_BRIGHT;
                 PoseStack pose = new PoseStack();
-                entityDispatcher.submit(state, cameraState, entity.getX() + camOffX, entity.getY() + camOffY, entity.getZ() + camOffZ, pose, featureDispatcher.getSubmitNodeStorage());
+                entityDispatcher.submit(state, cameraState, entity.getX() + camOffX, entity.getY() + camOffY, entity.getZ() + camOffZ, pose, submitNodeStorage);
             } catch (Exception ignored) {
             }
         }
 
         try {
-            featureDispatcher.renderAllFeatures();
-            mc.renderBuffers().bufferSource().endBatch();
+            featureDispatcher.renderAllFeatures(submitNodeStorage);
         } catch (Exception exception) {
             NBTExporter.LOGGER.warn("BlockEntity/Entity feature rendering failed", exception);
         }
@@ -422,12 +428,12 @@ public class StructureRenderer implements AutoCloseable {
         }
 
         try {
-            int pixelSize = colorTexture.getFormat().pixelSize();
+            int pixelSize = colorTexture.getFormat().blockSize();
             GpuBuffer buffer = RenderSystem.getDevice().createBuffer(() -> "nbtexporter screenshot", 9, (long) width * height * pixelSize);
             CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
             encoder.copyTextureToBuffer(colorTexture, buffer, 0L, () -> {
                 NativeImage image = new NativeImage(width, height, false);
-                try (GpuBuffer.MappedView read = encoder.mapBuffer(buffer, true, false)) {
+                try (GpuBufferSlice.MappedView read = buffer.map(true, false)) {
                     for (int y = 0; y < height; y++) {
                         for (int x = 0; x < width; x++) {
                             int argb = read.data().getInt((x + y * width) * pixelSize);
@@ -480,7 +486,7 @@ public class StructureRenderer implements AutoCloseable {
         lightsBuffer.close();
     }
 
-    private record LayerMesh(GpuBuffer vertices, int indexCount, VertexFormat.Mode mode, MeshData.SortState sortState) {
+    private record LayerMesh(GpuBuffer vertices, int indexCount, PrimitiveTopology mode, MeshData.SortState sortState) {
         void close() {
             vertices.close();
         }

@@ -8,6 +8,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntitySpawnRequest;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
@@ -112,7 +113,7 @@ public class VirtualBlockLevel extends WrappedLevel {
 
         for (StructureScene.EntityInfo info : filtered) {
             try {
-                Entity entity = EntityType.loadEntityRecursive(info.nbt(), this, EntitySpawnReason.LOAD, loadedEntity -> {
+                Entity entity = EntityType.loadEntityRecursive(info.nbt(), this, new EntitySpawnRequest(EntitySpawnReason.LOAD, false), loadedEntity -> {
                     Vec3 pos = info.pos();
                     loadedEntity.snapTo(pos.x, pos.y, pos.z, loadedEntity.getYRot(), loadedEntity.getXRot());
                     loadedEntity.setDeltaMovement(Vec3.ZERO);
