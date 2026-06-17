@@ -256,6 +256,9 @@ public class StructureExportScreen extends Screen {
 
         if (scene == null || renderer == null) {
             graphics.centeredText(this.font, NBTLang.translateDirect("export.no_structure"), this.width / 2, this.height / 2, 0xFFAAAAAA);
+        } else if (renderer.buildProgress() < 1f) {
+            int percent = Math.round(renderer.buildProgress() * 100f);
+            graphics.centeredText(this.font, NBTLang.translateDirect("export.building", percent), this.width / 2, this.height / 2, 0xFFFFFFFF);
         }
         if (pendingExport && renderer != null) {
             pendingExport = false;

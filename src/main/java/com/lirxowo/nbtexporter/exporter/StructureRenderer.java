@@ -66,9 +66,11 @@ import org.lwjgl.system.MemoryStack;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -89,11 +91,22 @@ public class StructureRenderer implements AutoCloseable {
     private final VirtualBlockLevel virtualLevel;
     private final RenderBlockGetter blockGetter;
 
+    private static final int MESH_BUILD_BUDGET_PER_FRAME = 4096;
+
     private final Map<ChunkSectionLayer, LayerMesh> blockMeshes = new EnumMap<>(ChunkSectionLayer.class);
-    private boolean meshesBuilt;
+    private MeshBuildJob meshBuildJob;
+    private boolean meshesReady;
 
     private final Set<BlockEntity> failedBlockEntities = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<Entity> failedEntities = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    private final List<CachedBlockEntityState> cachedBlockEntityStates = new ArrayList<>();
+    private final List<CachedEntityState> cachedEntityStates = new ArrayList<>();
+    private long lastExtractGameTime = Long.MIN_VALUE;
+
+    private GpuBuffer cachedSortedIndices;
+    private IndexType cachedSortType;
+    private Vector3f cachedSortEye;
 
     private final ProjectionMatrixBuffer projectionBuffer = new ProjectionMatrixBuffer("nbtexporter");
     private final GpuBuffer lightsBuffer;
@@ -192,6 +205,8 @@ public class StructureRenderer implements AutoCloseable {
         GpuTexture depthTexture = Objects.requireNonNull(fbo.getDepthTexture());
         RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(colorTexture, new Vector4f(0f, 0f, 0f, 0f), depthTexture, 0.0);
 
+        stepMeshBuild(mc, true);
+
         RenderSystem.backupProjectionMatrix();
         setupCamera(rotX, rotY, zoom, panX, panY, aspect);
 
@@ -234,10 +249,7 @@ public class StructureRenderer implements AutoCloseable {
     }
 
     private void renderScene(Minecraft mc, RenderTarget target) {
-        if (!meshesBuilt) {
-            buildBlockMeshes(mc);
-            meshesBuilt = true;
-        }
+        stepMeshBuild(mc, false);
 
         TextureAtlas atlas = mc.getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS);
         GpuTextureView atlasView = atlas.getTextureView();
@@ -262,57 +274,26 @@ public class StructureRenderer implements AutoCloseable {
         }
     }
 
-    private void buildBlockMeshes(Minecraft mc) {
-        ModelBlockRenderer modelRenderer = new ModelBlockRenderer(true, true, mc.getBlockColors());
-        FluidRenderer fluidRenderer = new FluidRenderer(mc.getModelManager().getFluidStateModelSet());
-
-        Map<ChunkSectionLayer, ByteBufferBuilder> byteBuffers = new EnumMap<>(ChunkSectionLayer.class);
-        Map<ChunkSectionLayer, BufferBuilder> builders = new EnumMap<>(ChunkSectionLayer.class);
-
-        BlockQuadOutput quadOutput = (x, y, z, quad, instance) -> {
-            BufferBuilder builder = getOrBeginLayer(byteBuffers, builders, quad.materialInfo().layer());
-            builder.putBlockBakedQuad(x, y, z, quad, instance);
-        };
-        FluidRenderer.Output fluidOutput = layer -> getOrBeginLayer(byteBuffers, builders, layer);
-
-        BlockModelLighter.enableCaching();
-        try {
-            for (Map.Entry<BlockPos, BlockState> entry : scene.getBlocks().entrySet()) {
-                BlockPos pos = entry.getKey();
-                BlockState state = entry.getValue();
-
-                FluidState fluidState = state.getFluidState();
-                if (!fluidState.isEmpty()) {
-                    fluidRenderer.tesselate(blockGetter, pos, fluidOutput, state, fluidState);
-                }
-
-                if (state.getRenderShape() == RenderShape.MODEL) {
-                    BlockStateModel model = mc.getModelManager().getBlockStateModelSet().get(state);
-                    modelRenderer.tesselateBlock(quadOutput, pos.getX(), pos.getY(), pos.getZ(), blockGetter, pos, state, model, state.getSeed(pos));
-                }
-            }
-        } finally {
-            BlockModelLighter.clearCache();
+    private void stepMeshBuild(Minecraft mc, boolean finishNow) {
+        if (meshesReady) {
+            return;
         }
-
-        GpuDevice device = RenderSystem.getDevice();
-        for (Map.Entry<ChunkSectionLayer, BufferBuilder> entry : builders.entrySet()) {
-            try (MeshData mesh = entry.getValue().build()) {
-                if (mesh != null) {
-                    GpuBuffer vertices = device.createBuffer(() -> "nbtexporter-vbo",
-                            GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, mesh.vertexBuffer());
-                    MeshData.SortState sortState = null;
-                    if (entry.getKey() == ChunkSectionLayer.TRANSLUCENT) {
-                        try (ByteBufferBuilder sortScratch = ByteBufferBuilder.exactlySized(mesh.drawState().indexCount() * Integer.BYTES)) {
-                            sortState = mesh.sortQuads(sortScratch, VertexSorting.DISTANCE_TO_ORIGIN);
-                        }
-                    }
-                    blockMeshes.put(entry.getKey(), new LayerMesh(vertices, mesh.drawState().indexCount(), mesh.drawState().primitiveTopology(), sortState));
-                }
-            }
+        if (meshBuildJob == null) {
+            meshBuildJob = new MeshBuildJob(mc);
         }
+        boolean done = meshBuildJob.step(finishNow ? Integer.MAX_VALUE : MESH_BUILD_BUDGET_PER_FRAME);
+        if (done) {
+            meshBuildJob.upload(blockMeshes);
+            meshBuildJob = null;
+            meshesReady = true;
+        }
+    }
 
-        byteBuffers.values().forEach(ByteBufferBuilder::close);
+    public float buildProgress() {
+        if (meshesReady) {
+            return 1f;
+        }
+        return meshBuildJob == null ? 0f : meshBuildJob.progress();
     }
 
     private BufferBuilder getOrBeginLayer(Map<ChunkSectionLayer, ByteBufferBuilder> byteBuffers, Map<ChunkSectionLayer, BufferBuilder> builders, ChunkSectionLayer layer) {
@@ -331,22 +312,28 @@ public class StructureRenderer implements AutoCloseable {
 
         GpuBuffer indices;
         IndexType indexType;
-        GpuBuffer sortedIndexBuffer = null;
         MeshData.SortState sortState = mesh.sortState();
         if (sortState != null) {
             Vector3f eye = new Matrix4f(RenderSystem.getModelViewMatrixCopy()).invert().transformPosition(new Vector3f());
-            try (ByteBufferBuilder sortScratch = ByteBufferBuilder.exactlySized(mesh.indexCount() * Integer.BYTES)) {
-                ByteBufferBuilder.Result sortedIndices = sortState.buildSortedIndexBuffer(sortScratch, VertexSorting.byDistance(eye));
-                if (sortedIndices != null) {
-                    sortedIndexBuffer = RenderSystem.getDevice().createBuffer(() -> "nbtexporter-indices",
-                            GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST, sortedIndices.byteBuffer());
-                    sortedIndices.close();
+            if (cachedSortedIndices == null || !eye.equals(cachedSortEye)) {
+                try (ByteBufferBuilder sortScratch = ByteBufferBuilder.exactlySized(mesh.indexCount() * Integer.BYTES)) {
+                    ByteBufferBuilder.Result sortedIndices = sortState.buildSortedIndexBuffer(sortScratch, VertexSorting.byDistance(eye));
+                    if (sortedIndices != null) {
+                        if (cachedSortedIndices != null) {
+                            cachedSortedIndices.close();
+                        }
+                        cachedSortedIndices = RenderSystem.getDevice().createBuffer(() -> "nbtexporter-indices",
+                                GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST, sortedIndices.byteBuffer());
+                        cachedSortType = sortState.indexType();
+                        cachedSortEye = eye;
+                        sortedIndices.close();
+                    }
                 }
             }
         }
-        if (sortedIndexBuffer != null) {
-            indices = sortedIndexBuffer;
-            indexType = sortState.indexType();
+        if (sortState != null && cachedSortedIndices != null) {
+            indices = cachedSortedIndices;
+            indexType = cachedSortType;
         } else {
             RenderSystem.AutoStorageIndexBuffer auto = RenderSystem.getSequentialBuffer(mesh.mode());
             indices = auto.getBuffer(mesh.indexCount());
@@ -368,10 +355,6 @@ public class StructureRenderer implements AutoCloseable {
             pass.setVertexBuffer(0, mesh.vertices().slice());
             pass.setIndexBuffer(indices, indexType);
             pass.drawIndexed(mesh.indexCount(), 1, 0, 0, 0);
-        } finally {
-            if (sortedIndexBuffer != null) {
-                sortedIndexBuffer.close();
-            }
         }
     }
 
@@ -382,16 +365,50 @@ public class StructureRenderer implements AutoCloseable {
             return;
         }
 
-        RenderSystem.setShaderLights(lightsBuffer.slice(0, Lighting.UBO_SIZE));
-        FeatureRenderDispatcher featureDispatcher = mc.gameRenderer.featureRenderDispatcher();
-        SubmitNodeStorage submitNodeStorage = new SubmitNodeStorage();
-        CameraRenderState cameraState = buildCameraState();
-
         BlockEntityRenderDispatcher beDispatcher = mc.getBlockEntityRenderDispatcher();
         EntityRenderDispatcher entityDispatcher = mc.getEntityRenderDispatcher();
         beDispatcher.prepare(Vec3.ZERO);
         //noinspection DataFlowIssue
         entityDispatcher.prepare(mc.gameRenderer.mainCamera(), null);
+
+        long gameTime = mc.level != null ? mc.level.getGameTime() : 0L;
+        if (gameTime != lastExtractGameTime) {
+            lastExtractGameTime = gameTime;
+            extractFeatureStates(beDispatcher, entityDispatcher, blockEntities, entities);
+        }
+
+        if (cachedBlockEntityStates.isEmpty() && cachedEntityStates.isEmpty()) {
+            return;
+        }
+
+        RenderSystem.setShaderLights(lightsBuffer.slice(0, Lighting.UBO_SIZE));
+        FeatureRenderDispatcher featureDispatcher = mc.gameRenderer.featureRenderDispatcher();
+        SubmitNodeStorage submitNodeStorage = new SubmitNodeStorage();
+        CameraRenderState cameraState = buildCameraState();
+
+        for (CachedBlockEntityState cached : cachedBlockEntityStates) {
+            BlockPos pos = cached.pos();
+            PoseStack pose = new PoseStack();
+            pose.translate(pos.getX() + camOffX, pos.getY() + camOffY, pos.getZ() + camOffZ);
+            beDispatcher.submit(cached.state(), pose, submitNodeStorage, cameraState);
+        }
+
+        for (CachedEntityState cached : cachedEntityStates) {
+            PoseStack pose = new PoseStack();
+            entityDispatcher.submit(cached.state(), cameraState, cached.x() + camOffX, cached.y() + camOffY, cached.z() + camOffZ, pose, submitNodeStorage);
+        }
+
+        try {
+            featureDispatcher.renderAllFeatures(submitNodeStorage);
+        } catch (Exception exception) {
+            NBTExporter.LOGGER.warn("BlockEntity/Entity feature rendering failed", exception);
+        }
+    }
+
+    private void extractFeatureStates(BlockEntityRenderDispatcher beDispatcher, EntityRenderDispatcher entityDispatcher,
+                                      List<BlockEntity> blockEntities, List<Entity> entities) {
+        cachedBlockEntityStates.clear();
+        cachedEntityStates.clear();
 
         for (BlockEntity blockEntity : blockEntities) {
             if (failedBlockEntities.contains(blockEntity)) {
@@ -403,10 +420,7 @@ public class StructureRenderer implements AutoCloseable {
                     continue;
                 }
                 state.lightCoords = LightCoordsUtil.FULL_BRIGHT;
-                BlockPos pos = blockEntity.getBlockPos();
-                PoseStack pose = new PoseStack();
-                pose.translate(pos.getX() + camOffX, pos.getY() + camOffY, pos.getZ() + camOffZ);
-                beDispatcher.submit(state, pose, submitNodeStorage, cameraState);
+                cachedBlockEntityStates.add(new CachedBlockEntityState(state, blockEntity.getBlockPos()));
             } catch (Exception exception) {
                 failedBlockEntities.add(blockEntity);
             }
@@ -419,17 +433,10 @@ public class StructureRenderer implements AutoCloseable {
             try {
                 EntityRenderState state = entityDispatcher.extractEntity(entity, 0f);
                 state.lightCoords = LightCoordsUtil.FULL_BRIGHT;
-                PoseStack pose = new PoseStack();
-                entityDispatcher.submit(state, cameraState, entity.getX() + camOffX, entity.getY() + camOffY, entity.getZ() + camOffZ, pose, submitNodeStorage);
+                cachedEntityStates.add(new CachedEntityState(state, entity.getX(), entity.getY(), entity.getZ()));
             } catch (Exception exception) {
                 failedEntities.add(entity);
             }
-        }
-
-        try {
-            featureDispatcher.renderAllFeatures(submitNodeStorage);
-        } catch (Exception exception) {
-            NBTExporter.LOGGER.warn("BlockEntity/Entity feature rendering failed", exception);
         }
     }
 
@@ -491,9 +498,19 @@ public class StructureRenderer implements AutoCloseable {
     }
 
     private void releaseMeshes() {
+        if (meshBuildJob != null) {
+            meshBuildJob.abort();
+            meshBuildJob = null;
+        }
         blockMeshes.values().forEach(LayerMesh::close);
         blockMeshes.clear();
-        meshesBuilt = false;
+        meshesReady = false;
+        if (cachedSortedIndices != null) {
+            cachedSortedIndices.close();
+            cachedSortedIndices = null;
+            cachedSortType = null;
+            cachedSortEye = null;
+        }
     }
 
     @Override
@@ -510,6 +527,97 @@ public class StructureRenderer implements AutoCloseable {
     private record LayerMesh(GpuBuffer vertices, int indexCount, PrimitiveTopology mode, MeshData.SortState sortState) {
         void close() {
             vertices.close();
+        }
+    }
+
+    private record CachedBlockEntityState(BlockEntityRenderState state, BlockPos pos) {
+    }
+
+    private record CachedEntityState(EntityRenderState state, double x, double y, double z) {
+    }
+
+    private final class MeshBuildJob {
+        private final ModelBlockRenderer modelRenderer;
+        private final FluidRenderer fluidRenderer;
+        private final Map<ChunkSectionLayer, ByteBufferBuilder> byteBuffers = new EnumMap<>(ChunkSectionLayer.class);
+        private final Map<ChunkSectionLayer, BufferBuilder> builders = new EnumMap<>(ChunkSectionLayer.class);
+        private final BlockQuadOutput quadOutput;
+        private final FluidRenderer.Output fluidOutput;
+        private final Iterator<Map.Entry<BlockPos, BlockState>> iterator;
+        private final int total;
+        private int processed;
+        private boolean cachingEnabled;
+
+        private MeshBuildJob(Minecraft mc) {
+            this.modelRenderer = new ModelBlockRenderer(true, true, mc.getBlockColors());
+            this.fluidRenderer = new FluidRenderer(mc.getModelManager().getFluidStateModelSet());
+            this.quadOutput = (x, y, z, quad, instance) ->
+                    getOrBeginLayer(byteBuffers, builders, quad.materialInfo().layer()).putBlockBakedQuad(x, y, z, quad, instance);
+            this.fluidOutput = layer -> getOrBeginLayer(byteBuffers, builders, layer);
+            this.iterator = scene.getBlocks().entrySet().iterator();
+            this.total = scene.getBlocks().size();
+            BlockModelLighter.enableCaching();
+            this.cachingEnabled = true;
+        }
+
+        private boolean step(int budget) {
+            Minecraft mc = Minecraft.getInstance();
+            int count = 0;
+            while (count < budget && iterator.hasNext()) {
+                Map.Entry<BlockPos, BlockState> entry = iterator.next();
+                tesselate(mc, entry.getKey(), entry.getValue());
+                count++;
+                processed++;
+            }
+            return !iterator.hasNext();
+        }
+
+        private void tesselate(Minecraft mc, BlockPos pos, BlockState state) {
+            FluidState fluidState = state.getFluidState();
+            if (!fluidState.isEmpty()) {
+                fluidRenderer.tesselate(blockGetter, pos, fluidOutput, state, fluidState);
+            }
+            if (state.getRenderShape() == RenderShape.MODEL) {
+                BlockStateModel model = mc.getModelManager().getBlockStateModelSet().get(state);
+                modelRenderer.tesselateBlock(quadOutput, pos.getX(), pos.getY(), pos.getZ(), blockGetter, pos, state, model, state.getSeed(pos));
+            }
+        }
+
+        private void upload(Map<ChunkSectionLayer, LayerMesh> output) {
+            stopCaching();
+            GpuDevice device = RenderSystem.getDevice();
+            for (Map.Entry<ChunkSectionLayer, BufferBuilder> entry : builders.entrySet()) {
+                try (MeshData mesh = entry.getValue().build()) {
+                    if (mesh != null) {
+                        GpuBuffer vertices = device.createBuffer(() -> "nbtexporter-vbo",
+                                GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, mesh.vertexBuffer());
+                        MeshData.SortState sortState = null;
+                        if (entry.getKey() == ChunkSectionLayer.TRANSLUCENT) {
+                            try (ByteBufferBuilder sortScratch = ByteBufferBuilder.exactlySized(mesh.drawState().indexCount() * Integer.BYTES)) {
+                                sortState = mesh.sortQuads(sortScratch, VertexSorting.DISTANCE_TO_ORIGIN);
+                            }
+                        }
+                        output.put(entry.getKey(), new LayerMesh(vertices, mesh.drawState().indexCount(), mesh.drawState().primitiveTopology(), sortState));
+                    }
+                }
+            }
+            byteBuffers.values().forEach(ByteBufferBuilder::close);
+        }
+
+        private void abort() {
+            stopCaching();
+            byteBuffers.values().forEach(ByteBufferBuilder::close);
+        }
+
+        private void stopCaching() {
+            if (cachingEnabled) {
+                BlockModelLighter.clearCache();
+                cachingEnabled = false;
+            }
+        }
+
+        private float progress() {
+            return total == 0 ? 1f : (float) processed / total;
         }
     }
 }

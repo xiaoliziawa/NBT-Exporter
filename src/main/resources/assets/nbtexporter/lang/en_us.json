@@ -4,6 +4,7 @@
   "nbtexporter.export.save": "Export",
   "nbtexporter.export.resolution": "Resolution",
   "nbtexporter.export.no_structure": "No structure loaded",
+  "nbtexporter.export.building": "Building meshes... %s%%",
   "nbtexporter.export.success": "Exported to %s",
   "nbtexporter.export.lock": "Lock",
   "nbtexporter.export.unlock": "Unlock",

@@ -4,6 +4,7 @@
   "nbtexporter.export.save": "导出",
   "nbtexporter.export.resolution": "分辨率",
   "nbtexporter.export.no_structure": "未加载结构",
+  "nbtexporter.export.building": "正在构建网格... %s%%",
   "nbtexporter.export.success": "已导出至 %s",
   "nbtexporter.export.lock": "锁定",
   "nbtexporter.export.unlock": "解锁",

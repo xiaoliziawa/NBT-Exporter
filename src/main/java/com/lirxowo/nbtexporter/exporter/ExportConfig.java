@@ -20,7 +20,7 @@ public class ExportConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private static Path getConfigPath() {
-        return Minecraft.getInstance().gameDirectory.toPath().resolve("config").resolve("nebula").resolve("libs").resolve("export_preset.json");
+        return Minecraft.getInstance().gameDirectory.toPath().resolve("config").resolve(NBTExporter.MODID).resolve("export_preset.json");
     }
 
     public static ExportConfig load() {
