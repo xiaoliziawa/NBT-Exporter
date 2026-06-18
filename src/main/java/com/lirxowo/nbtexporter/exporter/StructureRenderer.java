@@ -122,6 +122,9 @@ public class StructureRenderer implements AutoCloseable {
     private float camOffY;
     private float camOffZ;
 
+    private record PendingExport(Path outputPath, int resolution, float rotX, float rotY, float zoom, float panX, float panY, Consumer<Path> onSuccess, Consumer<Exception> onError) {}
+    private PendingExport pendingExport;
+
     public StructureRenderer(StructureScene scene, Level level) {
         this.scene = scene;
         this.virtualLevel = new VirtualBlockLevel(level, scene.getBlocks(), scene.getBlockEntityNbt());
@@ -164,6 +167,8 @@ public class StructureRenderer implements AutoCloseable {
 
         GpuSampler sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
         graphics.blit(Objects.requireNonNull(previewTarget.getColorTextureView()), sampler, x0, y0, x1, y1, 0f, 1f, 1f, 0f);
+
+        tickPendingExport(mc);
     }
 
     private void ensurePreviewTarget(int width, int height) {
@@ -178,10 +183,31 @@ public class StructureRenderer implements AutoCloseable {
     }
 
     public void exportToPng(Path outputPath, int resolution, float rotX, float rotY, float zoom, float panX, float panY, Consumer<Path> onSuccess, Consumer<Exception> onError) {
+        if (pendingExport != null) {
+            onError.accept(new RuntimeException("Export already in progress"));
+            return;
+        }
+        if (meshesReady) {
+            doExport(new PendingExport(outputPath, resolution, rotX, rotY, zoom, panX, panY, onSuccess, onError));
+        } else {
+            pendingExport = new PendingExport(outputPath, resolution, rotX, rotY, zoom, panX, panY, onSuccess, onError);
+        }
+    }
+
+    private void tickPendingExport(Minecraft mc) {
+        if (pendingExport == null || !meshesReady) {
+            return;
+        }
+        PendingExport export = pendingExport;
+        pendingExport = null;
+        doExport(export);
+    }
+
+    private void doExport(PendingExport export) {
         Minecraft mc = Minecraft.getInstance();
         float aspect = (float) mc.getWindow().getGuiScaledWidth() / mc.getWindow().getGuiScaledHeight();
 
-        int maxSize = Math.min(resolution, RenderSystem.getDevice().getDeviceInfo().limits().maxTextureSize());
+        int maxSize = Math.min(export.resolution(), RenderSystem.getDevice().getDeviceInfo().limits().maxTextureSize());
         int exportWidth;
         int exportHeight;
         if (aspect >= 1.0f) {
@@ -197,7 +223,7 @@ public class StructureRenderer implements AutoCloseable {
             fbo = new TextureTarget("nbtexporter_export", exportWidth, exportHeight, true, GpuFormat.RGBA8_UNORM);
         } catch (Exception | OutOfMemoryError error) {
             NBTExporter.LOGGER.error("Export failed: resolution {}x{} is too large", exportWidth, exportHeight, error);
-            onError.accept(new RuntimeException("Resolution too large. Try a smaller value."));
+            export.onError().accept(new RuntimeException("Resolution too large. Try a smaller value."));
             return;
         }
 
@@ -205,17 +231,15 @@ public class StructureRenderer implements AutoCloseable {
         GpuTexture depthTexture = Objects.requireNonNull(fbo.getDepthTexture());
         RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(colorTexture, new Vector4f(0f, 0f, 0f, 0f), depthTexture, 0.0);
 
-        stepMeshBuild(mc, true);
-
         RenderSystem.backupProjectionMatrix();
-        setupCamera(rotX, rotY, zoom, panX, panY, aspect);
+        setupCamera(export.rotX(), export.rotY(), export.zoom(), export.panX(), export.panY(), aspect);
 
         renderScene(mc, fbo);
 
         teardownCamera();
         RenderSystem.restoreProjectionMatrix();
 
-        captureTransparent(fbo, exportWidth, exportHeight, outputPath, mc, onSuccess, onError);
+        captureTransparent(fbo, exportWidth, exportHeight, export.outputPath(), mc, export.onSuccess(), export.onError());
     }
 
     private void setupCamera(float rotX, float rotY, float zoom, float panX, float panY, float aspect) {
@@ -442,8 +466,8 @@ public class StructureRenderer implements AutoCloseable {
 
     private CameraRenderState buildCameraState() {
         CameraRenderState state = new CameraRenderState();
-        state.pos = Vec3.ZERO;
-        state.blockPos = BlockPos.ZERO;
+        state.pos = new Vec3(scene.getCenterX(), scene.getCenterY(), scene.getCenterZ());
+        state.blockPos = new BlockPos(Mth.floor(state.pos.x), Mth.floor(state.pos.y), Mth.floor(state.pos.z));
         return state;
     }
 
@@ -498,6 +522,7 @@ public class StructureRenderer implements AutoCloseable {
     }
 
     private void releaseMeshes() {
+        pendingExport = null;
         if (meshBuildJob != null) {
             meshBuildJob.abort();
             meshBuildJob = null;
