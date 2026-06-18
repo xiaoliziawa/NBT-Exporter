@@ -1,4 +1,4 @@
-package com.lirxowo.nbtexporter.exporter;
+package com.lirxowo.nbtexporter.exporter.render;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;

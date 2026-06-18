@@ -1,91 +1,67 @@
-package com.lirxowo.nbtexporter.exporter;
+package com.lirxowo.nbtexporter.exporter.render;
 
 import com.lirxowo.nbtexporter.NBTExporter;
+import com.lirxowo.nbtexporter.exporter.core.StructureScene;
+import com.lirxowo.nbtexporter.exporter.export.ExportUtils;
 import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.IndexType;
-import com.mojang.blaze3d.PrimitiveTopology;
-import com.mojang.blaze3d.ProjectionType;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.buffers.Std140Builder;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
-import com.mojang.blaze3d.systems.CommandEncoder;
-import com.mojang.blaze3d.systems.GpuDevice;
 import com.mojang.blaze3d.systems.RenderPass;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.AddressMode;
 import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuSampler;
-import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.platform.Lighting;
-import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexSorting;
-import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.DynamicUniforms;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
-import net.minecraft.client.renderer.block.BlockModelLighter;
-import net.minecraft.client.renderer.block.BlockQuadOutput;
-import net.minecraft.client.renderer.block.FluidRenderer;
-import net.minecraft.client.renderer.block.ModelBlockRenderer;
-import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
-import net.minecraft.util.LightCoordsUtil;
-import net.minecraft.util.Mth;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.data.AtlasIds;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
-import org.joml.Matrix4fStack;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
 import org.lwjgl.system.MemoryStack;
 
 import java.nio.ByteBuffer;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.IdentityHashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalDouble;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 public class StructureRenderer implements AutoCloseable {
-
-    private static final float ORTHO_NEAR = 0.01f;
-    private static final float ORTHO_FAR = 400f;
-    private static final float CAMERA_DISTANCE = 200f;
-    private static final float ORTHO_FACTOR = 0.7f;
 
     private final StructureScene scene;
     private final VirtualBlockLevel virtualLevel;
@@ -115,12 +91,7 @@ public class StructureRenderer implements AutoCloseable {
     private int previewTexWidth;
     private int previewTexHeight;
 
-    private int camBlockX;
-    private int camBlockY;
-    private int camBlockZ;
-    private float camOffX;
-    private float camOffY;
-    private float camOffZ;
+    private final RenderUtils.CamState camState = new RenderUtils.CamState();
 
     private record PendingExport(Path outputPath, int resolution, float rotX, float rotY, float zoom, float panX, float panY, Consumer<Path> onSuccess, Consumer<Exception> onError) {}
     private PendingExport pendingExport;
@@ -158,11 +129,11 @@ public class StructureRenderer implements AutoCloseable {
                 Objects.requireNonNull(previewTarget.getColorTexture()), new Vector4f(0f, 0f, 0f, 0f), Objects.requireNonNull(previewTarget.getDepthTexture()), 0.0);
 
         RenderSystem.backupProjectionMatrix();
-        setupCamera(rotX, rotY, zoom, panX, panY, aspect);
+        RenderUtils.setupCamera(projectionBuffer, scene, rotX, rotY, zoom, panX, panY, aspect, camState);
 
         renderScene(mc, previewTarget);
 
-        teardownCamera();
+        RenderUtils.teardownCamera();
         RenderSystem.restoreProjectionMatrix();
 
         GpuSampler sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
@@ -220,56 +191,27 @@ public class StructureRenderer implements AutoCloseable {
 
         TextureTarget fbo;
         try {
-            fbo = new TextureTarget("nbtexporter_export", exportWidth, exportHeight, true, GpuFormat.RGBA8_UNORM);
+            fbo = ExportUtils.createExportFbo(exportWidth, exportHeight);
         } catch (Exception | OutOfMemoryError error) {
             NBTExporter.LOGGER.error("Export failed: resolution {}x{} is too large", exportWidth, exportHeight, error);
             export.onError().accept(new RuntimeException("Resolution too large. Try a smaller value."));
             return;
         }
 
-        GpuTexture colorTexture = Objects.requireNonNull(fbo.getColorTexture());
-        GpuTexture depthTexture = Objects.requireNonNull(fbo.getDepthTexture());
-        RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(colorTexture, new Vector4f(0f, 0f, 0f, 0f), depthTexture, 0.0);
+        GpuTextureView colorView = Objects.requireNonNull(fbo.getColorTextureView());
+        GpuTextureView depthView = Objects.requireNonNull(fbo.getDepthTextureView());
+        RenderSystem.getDevice().createCommandEncoder().clearColorAndDepthTextures(
+                fbo.getColorTexture(), new Vector4f(0f, 0f, 0f, 0f), fbo.getDepthTexture(), 0.0);
 
         RenderSystem.backupProjectionMatrix();
-        setupCamera(export.rotX(), export.rotY(), export.zoom(), export.panX(), export.panY(), aspect);
+        RenderUtils.setupCamera(projectionBuffer, scene, export.rotX(), export.rotY(), export.zoom(), export.panX(), export.panY(), aspect, camState);
 
         renderScene(mc, fbo);
 
-        teardownCamera();
+        RenderUtils.teardownCamera();
         RenderSystem.restoreProjectionMatrix();
 
-        captureTransparent(fbo, exportWidth, exportHeight, export.outputPath(), mc, export.onSuccess(), export.onError());
-    }
-
-    private void setupCamera(float rotX, float rotY, float zoom, float panX, float panY, float aspect) {
-        float dim = Math.max(scene.getMaxDimension(), 1f);
-        float orthoRange = dim / zoom * ORTHO_FACTOR;
-
-        boolean zZeroToOne = RenderSystem.getDevice().getDeviceInfo().isZZeroToOne();
-        Matrix4f ortho = new Matrix4f().ortho(-orthoRange * aspect, orthoRange * aspect, -orthoRange, orthoRange, ORTHO_FAR, ORTHO_NEAR, zZeroToOne);
-        GpuBufferSlice slice = projectionBuffer.getBuffer(ortho);
-        RenderSystem.setProjectionMatrix(slice, ProjectionType.ORTHOGRAPHIC);
-
-        Vec3 camPos = Minecraft.getInstance().gameRenderer.mainCamera().position();
-        camBlockX = Mth.floor(camPos.x);
-        camBlockY = Mth.floor(camPos.y);
-        camBlockZ = Mth.floor(camPos.z);
-        camOffX = (float) (camBlockX - camPos.x);
-        camOffY = (float) (camBlockY - camPos.y);
-        camOffZ = (float) (camBlockZ - camPos.z);
-
-        Matrix4fStack modelView = RenderSystem.getModelViewStack();
-        modelView.pushMatrix();
-        modelView.identity();
-        modelView.translate(panX, panY, -CAMERA_DISTANCE);
-        modelView.rotate(Axis.XP.rotationDegrees(rotX));
-        modelView.rotate(Axis.YP.rotationDegrees(rotY));
-        modelView.translate(-(scene.getCenterX() + camOffX), -(scene.getCenterY() + camOffY), -(scene.getCenterZ() + camOffZ));
-    }
-
-    private static void teardownCamera() {
-        RenderSystem.getModelViewStack().popMatrix();
+        ExportUtils.captureTransparent(fbo, exportWidth, exportHeight, export.outputPath(), mc, export.onSuccess(), export.onError());
     }
 
     private void renderScene(Minecraft mc, RenderTarget target) {
@@ -303,7 +245,7 @@ public class StructureRenderer implements AutoCloseable {
             return;
         }
         if (meshBuildJob == null) {
-            meshBuildJob = new MeshBuildJob(mc);
+            meshBuildJob = new MeshBuildJob(mc, blockGetter, scene.getBlocks());
         }
         boolean done = meshBuildJob.step(finishNow ? Integer.MAX_VALUE : MESH_BUILD_BUDGET_PER_FRAME);
         if (done) {
@@ -318,17 +260,6 @@ public class StructureRenderer implements AutoCloseable {
             return 1f;
         }
         return meshBuildJob == null ? 0f : meshBuildJob.progress();
-    }
-
-    private BufferBuilder getOrBeginLayer(Map<ChunkSectionLayer, ByteBufferBuilder> byteBuffers, Map<ChunkSectionLayer, BufferBuilder> builders, ChunkSectionLayer layer) {
-        BufferBuilder builder = builders.get(layer);
-        if (builder == null) {
-            ByteBufferBuilder byteBuffer = new ByteBufferBuilder(layer.bufferSize());
-            builder = new BufferBuilder(byteBuffer, PrimitiveTopology.QUADS, layer.vertexFormat());
-            byteBuffers.put(layer, byteBuffer);
-            builders.put(layer, builder);
-        }
-        return builder;
     }
 
     private void drawLayer(Minecraft mc, RenderTarget target, ChunkSectionLayer layer, LayerMesh mesh, GpuTextureView atlasView, GpuSampler atlasSampler, int atlasWidth, int atlasHeight) {
@@ -365,7 +296,7 @@ public class StructureRenderer implements AutoCloseable {
         }
 
         GpuBufferSlice chunkSection = RenderSystem.getDynamicUniforms().writeChunkSections(
-                new DynamicUniforms.ChunkSectionInfo(RenderSystem.getModelViewMatrixCopy(), camBlockX, camBlockY, camBlockZ, 1.0f, atlasWidth, atlasHeight))[0];
+                new DynamicUniforms.ChunkSectionInfo(RenderSystem.getModelViewMatrixCopy(), camState.blockX, camState.blockY, camState.blockZ, 1.0f, atlasWidth, atlasHeight))[0];
 
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                 () -> "nbtexporter",
@@ -408,18 +339,18 @@ public class StructureRenderer implements AutoCloseable {
         RenderSystem.setShaderLights(lightsBuffer.slice(0, Lighting.UBO_SIZE));
         FeatureRenderDispatcher featureDispatcher = mc.gameRenderer.featureRenderDispatcher();
         SubmitNodeStorage submitNodeStorage = new SubmitNodeStorage();
-        CameraRenderState cameraState = buildCameraState();
+        CameraRenderState cameraState = RenderUtils.buildCameraState(scene);
 
         for (CachedBlockEntityState cached : cachedBlockEntityStates) {
             BlockPos pos = cached.pos();
             PoseStack pose = new PoseStack();
-            pose.translate(pos.getX() + camOffX, pos.getY() + camOffY, pos.getZ() + camOffZ);
+            pose.translate(pos.getX() + camState.offX, pos.getY() + camState.offY, pos.getZ() + camState.offZ);
             beDispatcher.submit(cached.state(), pose, submitNodeStorage, cameraState);
         }
 
         for (CachedEntityState cached : cachedEntityStates) {
             PoseStack pose = new PoseStack();
-            entityDispatcher.submit(cached.state(), cameraState, cached.x() + camOffX, cached.y() + camOffY, cached.z() + camOffZ, pose, submitNodeStorage);
+            entityDispatcher.submit(cached.state(), cameraState, cached.x() + camState.offX, cached.y() + camState.offY, cached.z() + camState.offZ, pose, submitNodeStorage);
         }
 
         try {
@@ -464,63 +395,6 @@ public class StructureRenderer implements AutoCloseable {
         }
     }
 
-    private CameraRenderState buildCameraState() {
-        CameraRenderState state = new CameraRenderState();
-        state.pos = new Vec3(scene.getCenterX(), scene.getCenterY(), scene.getCenterZ());
-        state.blockPos = new BlockPos(Mth.floor(state.pos.x), Mth.floor(state.pos.y), Mth.floor(state.pos.z));
-        return state;
-    }
-
-    private void captureTransparent(TextureTarget fbo, int width, int height, Path outputPath, Minecraft mc, Consumer<Path> onSuccess, Consumer<Exception> onError) {
-        GpuTexture colorTexture = fbo.getColorTexture();
-        if (colorTexture == null) {
-            fbo.destroyBuffers();
-            onError.accept(new IllegalStateException("Export framebuffer has no color texture"));
-            return;
-        }
-
-        try {
-            int pixelSize = colorTexture.getFormat().blockSize();
-            GpuBuffer buffer = RenderSystem.getDevice().createBuffer(() -> "nbtexporter screenshot", 9, (long) width * height * pixelSize);
-            CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
-            encoder.copyTextureToBuffer(colorTexture, buffer, 0L, () -> {
-                NativeImage image = new NativeImage(width, height, false);
-                try (GpuBufferSlice.MappedView read = buffer.map(true, false)) {
-                    for (int y = 0; y < height; y++) {
-                        for (int x = 0; x < width; x++) {
-                            int argb = read.data().getInt((x + y * width) * pixelSize);
-                            image.setPixelABGR(x, height - y - 1, argb);
-                        }
-                    }
-                }
-                buffer.close();
-                fbo.destroyBuffers();
-                saveImage(image, outputPath, mc, onSuccess, onError);
-            }, 0);
-        } catch (Exception | OutOfMemoryError error) {
-            NBTExporter.LOGGER.error("Export readback failed", error);
-            fbo.destroyBuffers();
-            onError.accept(new RuntimeException("Export failed: " + error.getMessage()));
-        }
-    }
-
-    private void saveImage(NativeImage image, Path outputPath, Minecraft mc, Consumer<Path> onSuccess, Consumer<Exception> onError) {
-        CompletableFuture.runAsync(() -> {
-            try {
-                if (outputPath.getParent() != null) {
-                    Files.createDirectories(outputPath.getParent());
-                }
-                image.writeToFile(outputPath);
-                image.close();
-                mc.execute(() -> onSuccess.accept(outputPath));
-            } catch (Exception exception) {
-                NBTExporter.LOGGER.error("Export failed", exception);
-                image.close();
-                mc.execute(() -> onError.accept(exception));
-            }
-        });
-    }
-
     private void releaseMeshes() {
         pendingExport = null;
         if (meshBuildJob != null) {
@@ -549,100 +423,7 @@ public class StructureRenderer implements AutoCloseable {
         lightsBuffer.close();
     }
 
-    private record LayerMesh(GpuBuffer vertices, int indexCount, PrimitiveTopology mode, MeshData.SortState sortState) {
-        void close() {
-            vertices.close();
-        }
-    }
+    private record CachedBlockEntityState(BlockEntityRenderState state, BlockPos pos) {}
 
-    private record CachedBlockEntityState(BlockEntityRenderState state, BlockPos pos) {
-    }
-
-    private record CachedEntityState(EntityRenderState state, double x, double y, double z) {
-    }
-
-    private final class MeshBuildJob {
-        private final ModelBlockRenderer modelRenderer;
-        private final FluidRenderer fluidRenderer;
-        private final Map<ChunkSectionLayer, ByteBufferBuilder> byteBuffers = new EnumMap<>(ChunkSectionLayer.class);
-        private final Map<ChunkSectionLayer, BufferBuilder> builders = new EnumMap<>(ChunkSectionLayer.class);
-        private final BlockQuadOutput quadOutput;
-        private final FluidRenderer.Output fluidOutput;
-        private final Iterator<Map.Entry<BlockPos, BlockState>> iterator;
-        private final int total;
-        private int processed;
-        private boolean cachingEnabled;
-
-        private MeshBuildJob(Minecraft mc) {
-            this.modelRenderer = new ModelBlockRenderer(true, true, mc.getBlockColors());
-            this.fluidRenderer = new FluidRenderer(mc.getModelManager().getFluidStateModelSet());
-            this.quadOutput = (x, y, z, quad, instance) ->
-                    getOrBeginLayer(byteBuffers, builders, quad.materialInfo().layer()).putBlockBakedQuad(x, y, z, quad, instance);
-            this.fluidOutput = layer -> getOrBeginLayer(byteBuffers, builders, layer);
-            this.iterator = scene.getBlocks().entrySet().iterator();
-            this.total = scene.getBlocks().size();
-            BlockModelLighter.enableCaching();
-            this.cachingEnabled = true;
-        }
-
-        private boolean step(int budget) {
-            Minecraft mc = Minecraft.getInstance();
-            int count = 0;
-            while (count < budget && iterator.hasNext()) {
-                Map.Entry<BlockPos, BlockState> entry = iterator.next();
-                tesselate(mc, entry.getKey(), entry.getValue());
-                count++;
-                processed++;
-            }
-            return !iterator.hasNext();
-        }
-
-        private void tesselate(Minecraft mc, BlockPos pos, BlockState state) {
-            FluidState fluidState = state.getFluidState();
-            if (!fluidState.isEmpty()) {
-                fluidRenderer.tesselate(blockGetter, pos, fluidOutput, state, fluidState);
-            }
-            if (state.getRenderShape() == RenderShape.MODEL) {
-                BlockStateModel model = mc.getModelManager().getBlockStateModelSet().get(state);
-                modelRenderer.tesselateBlock(quadOutput, pos.getX(), pos.getY(), pos.getZ(), blockGetter, pos, state, model, state.getSeed(pos));
-            }
-        }
-
-        private void upload(Map<ChunkSectionLayer, LayerMesh> output) {
-            stopCaching();
-            GpuDevice device = RenderSystem.getDevice();
-            for (Map.Entry<ChunkSectionLayer, BufferBuilder> entry : builders.entrySet()) {
-                try (MeshData mesh = entry.getValue().build()) {
-                    if (mesh != null) {
-                        GpuBuffer vertices = device.createBuffer(() -> "nbtexporter-vbo",
-                                GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, mesh.vertexBuffer());
-                        MeshData.SortState sortState = null;
-                        if (entry.getKey() == ChunkSectionLayer.TRANSLUCENT) {
-                            try (ByteBufferBuilder sortScratch = ByteBufferBuilder.exactlySized(mesh.drawState().indexCount() * Integer.BYTES)) {
-                                sortState = mesh.sortQuads(sortScratch, VertexSorting.DISTANCE_TO_ORIGIN);
-                            }
-                        }
-                        output.put(entry.getKey(), new LayerMesh(vertices, mesh.drawState().indexCount(), mesh.drawState().primitiveTopology(), sortState));
-                    }
-                }
-            }
-            byteBuffers.values().forEach(ByteBufferBuilder::close);
-        }
-
-        private void abort() {
-            stopCaching();
-            byteBuffers.values().forEach(ByteBufferBuilder::close);
-        }
-
-        private void stopCaching() {
-            if (cachingEnabled) {
-                BlockModelLighter.clearCache();
-                cachingEnabled = false;
-            }
-        }
-
-        private float progress() {
-            return total == 0 ? 1f : (float) processed / total;
-        }
-    }
+    private record CachedEntityState(EntityRenderState state, double x, double y, double z) {}
 }

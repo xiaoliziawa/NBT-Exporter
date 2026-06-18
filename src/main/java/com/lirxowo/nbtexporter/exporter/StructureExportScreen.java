@@ -1,6 +1,8 @@
 package com.lirxowo.nbtexporter.exporter;
 
 import com.lirxowo.nbtexporter.NBTExporter;
+import com.lirxowo.nbtexporter.exporter.core.StructureScene;
+import com.lirxowo.nbtexporter.exporter.render.StructureRenderer;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import com.lirxowo.nbtexporter.NBTLang;

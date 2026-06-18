@@ -1,4 +1,4 @@
-package com.lirxowo.nbtexporter.exporter;
+package com.lirxowo.nbtexporter.exporter.core;
 
 import lombok.Getter;
 import net.minecraft.core.BlockPos;

@@ -1,7 +1,8 @@
-package com.lirxowo.nbtexporter.exporter;
+package com.lirxowo.nbtexporter.exporter.render;
 
 import com.lirxowo.nbtexporter.exporter.compat.ICheckModLoaded;
 import com.lirxowo.nbtexporter.exporter.compat.MekanismTransmitterHelper;
+import com.lirxowo.nbtexporter.exporter.core.StructureScene;
 import lombok.Getter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;

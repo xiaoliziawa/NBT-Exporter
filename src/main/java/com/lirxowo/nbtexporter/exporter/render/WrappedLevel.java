@@ -1,4 +1,4 @@
-package com.lirxowo.nbtexporter.exporter;
+package com.lirxowo.nbtexporter.exporter.render;
 
 import com.lirxowo.nbtexporter.mixin.EntityAccessor;
 import net.minecraft.core.BlockPos;
