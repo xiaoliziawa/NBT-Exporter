@@ -42,6 +42,11 @@ public class StructureScene {
 
     private float maxDimension;
 
+    private static final String PALETTE_ID = "id";
+    private static final String PALETTE_PROPERTIES = "properties";
+    private static final String LEGACY_PALETTE_ID = "Name";
+    private static final String LEGACY_PALETTE_PROPERTIES = "Properties";
+
     private StructureScene() {
     }
 
@@ -64,11 +69,11 @@ public class StructureScene {
         BlockState[] palette = new BlockState[paletteTag.size()];
 
         for (int index = 0; index < paletteTag.size(); index++) {
-            CompoundTag paletteEntry = paletteTag.getCompoundOrEmpty(index);
-            String blockName = paletteEntry.getStringOr("Name", "");
-            Identifier blockId = Identifier.parse(blockName);
+            CompoundTag paletteEntry = upgradePaletteEntry(paletteTag.getCompoundOrEmpty(index));
+            String blockName = paletteEntry.getStringOr(PALETTE_ID, "");
+            Identifier blockId = Identifier.tryParse(blockName);
 
-            if (!BuiltInRegistries.BLOCK.containsKey(blockId)) {
+            if (blockId == null || !BuiltInRegistries.BLOCK.containsKey(blockId)) {
                 palette[index] = Blocks.AIR.defaultBlockState();
                 missingBlocks.add(blockName);
             } else {
@@ -128,5 +133,20 @@ public class StructureScene {
                 entities.add(new EntityInfo(pos, nbt));
             }
         }
+    }
+
+    private static CompoundTag upgradePaletteEntry(CompoundTag entry) {
+        if (entry.contains(PALETTE_ID) || !entry.contains(LEGACY_PALETTE_ID)) {
+            return entry;
+        }
+
+        CompoundTag upgraded = new CompoundTag();
+        upgraded.putString(PALETTE_ID, entry.getStringOr(LEGACY_PALETTE_ID, ""));
+
+        if (entry.contains(LEGACY_PALETTE_PROPERTIES)) {
+            upgraded.put(PALETTE_PROPERTIES, entry.getCompoundOrEmpty(LEGACY_PALETTE_PROPERTIES));
+        }
+
+        return upgraded;
     }
 }

@@ -3,28 +3,28 @@ package com.lirxowo.nbtexporter.exporter.render;
 import com.lirxowo.nbtexporter.NBTExporter;
 import com.lirxowo.nbtexporter.exporter.core.StructureScene;
 import com.lirxowo.nbtexporter.exporter.export.ExportUtils;
-import com.mojang.blaze3d.GpuFormat;
-import com.mojang.blaze3d.IndexType;
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.buffers.Std140Builder;
-import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
-import com.mojang.blaze3d.systems.RenderPass;
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.textures.AddressMode;
-import com.mojang.blaze3d.textures.FilterMode;
-import com.mojang.blaze3d.textures.GpuSampler;
-import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.platform.Lighting;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexSorting;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.pipeline.IndexType;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.textures.AddressMode;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.renderer.DynamicUniforms;
+import net.minecraft.client.renderer.DynamicGpuData;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
@@ -68,6 +68,7 @@ public class StructureRenderer implements AutoCloseable {
     private final RenderBlockGetter blockGetter;
 
     private static final int MESH_BUILD_BUDGET_PER_FRAME = 4096;
+    private static final float CHUNK_VISIBILITY = 1.0f;
 
     private final Map<ChunkSectionLayer, LayerMesh> blockMeshes = new EnumMap<>(ChunkSectionLayer.class);
     private MeshBuildJob meshBuildJob;
@@ -86,6 +87,8 @@ public class StructureRenderer implements AutoCloseable {
 
     private final ProjectionMatrixBuffer projectionBuffer = new ProjectionMatrixBuffer("nbtexporter");
     private final GpuBuffer lightsBuffer;
+    private final GpuBuffer terrainTransformBuffer;
+    private final GpuBuffer chunkSectionBuffer;
 
     private TextureTarget previewTarget;
     private int previewTexWidth;
@@ -113,6 +116,12 @@ public class StructureRenderer implements AutoCloseable {
             this.lightsBuffer = RenderSystem.getDevice().createBuffer(
                     () -> "nbtexporter-lights", GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, lightData);
         }
+
+        int uniformUsage = GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST;
+        this.terrainTransformBuffer = RenderSystem.getDevice().createBuffer(
+                () -> "nbtexporter-terrain", uniformUsage, DynamicGpuData.TERRAIN_TRANSFORM_UBO_SIZE);
+        this.chunkSectionBuffer = RenderSystem.getDevice().createBuffer(
+                () -> "nbtexporter-chunk-section", uniformUsage, DynamicGpuData.CHUNK_SECTION_UBO_SIZE);
     }
 
     public void renderPreview(GuiGraphicsExtractor graphics, int x0, int y0, int x1, int y1, float rotX, float rotY, float zoom, float panX, float panY) {
@@ -147,7 +156,7 @@ public class StructureRenderer implements AutoCloseable {
             if (previewTarget != null) {
                 previewTarget.destroyBuffers();
             }
-            previewTarget = new TextureTarget("nbtexporter_preview", width, height, true, GpuFormat.RGBA8_UNORM);
+            previewTarget = new TextureTarget("nbtexporter_preview", width, height, GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
             previewTexWidth = width;
             previewTexHeight = height;
         }
@@ -224,20 +233,13 @@ public class StructureRenderer implements AutoCloseable {
         int atlasWidth = atlas.getTexture().getWidth(0);
         int atlasHeight = atlas.getTexture().getHeight(0);
 
-        GpuTextureView prevColorOverride = RenderSystem.outputColorTextureOverride;
-        GpuTextureView prevDepthOverride = RenderSystem.outputDepthTextureOverride;
-        RenderSystem.outputColorTextureOverride = target.getColorTextureView();
-        RenderSystem.outputDepthTextureOverride = target.getDepthTextureView();
-        try {
-            for (Map.Entry<ChunkSectionLayer, LayerMesh> entry : blockMeshes.entrySet()) {
-                drawLayer(mc, target, entry.getKey(), entry.getValue(), atlasView, atlasSampler, atlasWidth, atlasHeight);
-            }
+        uploadTerrainUniforms(atlasWidth, atlasHeight);
 
-            renderFeatures(mc);
-        } finally {
-            RenderSystem.outputColorTextureOverride = prevColorOverride;
-            RenderSystem.outputDepthTextureOverride = prevDepthOverride;
+        for (Map.Entry<ChunkSectionLayer, LayerMesh> entry : blockMeshes.entrySet()) {
+            drawLayer(mc, target, entry.getKey(), entry.getValue(), atlasView, atlasSampler);
         }
+
+        renderFeatures(mc, target);
     }
 
     private void stepMeshBuild(Minecraft mc, boolean finishNow) {
@@ -262,8 +264,24 @@ public class StructureRenderer implements AutoCloseable {
         return meshBuildJob == null ? 0f : meshBuildJob.progress();
     }
 
-    private void drawLayer(Minecraft mc, RenderTarget target, ChunkSectionLayer layer, LayerMesh mesh, GpuTextureView atlasView, GpuSampler atlasSampler, int atlasWidth, int atlasHeight) {
-        RenderPipeline pipeline = layer.pipeline();
+    private void uploadTerrainUniforms(int atlasWidth, int atlasHeight) {
+        CommandEncoder encoder = RenderSystem.getDevice().createCommandEncoder();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            encoder.writeToBuffer(terrainTransformBuffer.slice(),
+                    Std140Builder.onStack(stack, DynamicGpuData.TERRAIN_TRANSFORM_UBO_SIZE)
+                            .putMat4f(RenderSystem.getModelViewMatrixCopy())
+                            .putIVec2(atlasWidth, atlasHeight)
+                            .get());
+            encoder.writeToBuffer(chunkSectionBuffer.slice(),
+                    Std140Builder.onStack(stack, DynamicGpuData.CHUNK_SECTION_UBO_SIZE)
+                            .putIVec3(camState.blockX, camState.blockY, camState.blockZ)
+                            .putFloat(CHUNK_VISIBILITY)
+                            .get());
+        }
+    }
+
+    private void drawLayer(Minecraft mc, RenderTarget target, ChunkSectionLayer layer, LayerMesh mesh, GpuTextureView atlasView, GpuSampler atlasSampler) {
+        RenderPipeline pipeline = layer.pipeline(false);
 
         GpuBuffer indices;
         IndexType indexType;
@@ -295,25 +313,23 @@ public class StructureRenderer implements AutoCloseable {
             indexType = auto.type();
         }
 
-        GpuBufferSlice chunkSection = RenderSystem.getDynamicUniforms().writeChunkSections(
-                new DynamicUniforms.ChunkSectionInfo(RenderSystem.getModelViewMatrixCopy(), camState.blockX, camState.blockY, camState.blockZ, 1.0f, atlasWidth, atlasHeight))[0];
-
         try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
                 () -> "nbtexporter",
                 Objects.requireNonNull(target.getColorTextureView()), Optional.empty(),
                 target.getDepthTextureView(), OptionalDouble.empty())) {
-            pass.setPipeline(pipeline);
+            pass.setPipeline(RenderSystem.getCompiledPipeline(pipeline));
             RenderSystem.bindDefaultUniforms(pass);
-            pass.setUniform("ChunkSection", chunkSection);
-            pass.bindTexture("Sampler0", atlasView, atlasSampler);
-            pass.bindTexture("Sampler2", mc.gameRenderer.lightmap(), RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
+            pass.setUniform("TerrainUniform", terrainTransformBuffer);
+            pass.setUniform("ChunkSection", chunkSectionBuffer);
+            pass.setUniform("Sampler0", atlasView, atlasSampler);
+            pass.setUniform("Sampler2", mc.gameRenderer.lightmap(), RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
             pass.setVertexBuffer(0, mesh.vertices().slice());
             pass.setIndexBuffer(indices, indexType);
             pass.drawIndexed(mesh.indexCount(), 1, 0, 0, 0);
         }
     }
 
-    private void renderFeatures(Minecraft mc) {
+    private void renderFeatures(Minecraft mc, RenderTarget target) {
         List<BlockEntity> blockEntities = virtualLevel.getRenderedBlockEntities();
         List<Entity> entities = virtualLevel.getRenderedEntities();
         if (blockEntities.isEmpty() && entities.isEmpty()) {
@@ -353,8 +369,17 @@ public class StructureRenderer implements AutoCloseable {
             entityDispatcher.submit(cached.state(), cameraState, cached.x() + camState.offX, cached.y() + camState.offY, cached.z() + camState.offZ, pose, submitNodeStorage);
         }
 
-        try {
-            featureDispatcher.renderAllFeatures(submitNodeStorage);
+        try (FeatureRenderDispatcher.PreparedFrame frame = featureDispatcher.prepareFrame(submitNodeStorage)) {
+            if (frame.isEmpty()) {
+                return;
+            }
+            try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                    () -> "nbtexporter-features",
+                    Objects.requireNonNull(target.getColorTextureView()), Optional.empty(),
+                    target.getDepthTextureView(), OptionalDouble.empty())) {
+                RenderSystem.bindDefaultUniforms(pass);
+                FeatureRenderDispatcher.renderAllFeatures(pass, frame);
+            }
         } catch (Exception exception) {
             NBTExporter.LOGGER.warn("BlockEntity/Entity feature rendering failed", exception);
         }
@@ -421,6 +446,8 @@ public class StructureRenderer implements AutoCloseable {
         }
         projectionBuffer.close();
         lightsBuffer.close();
+        terrainTransformBuffer.close();
+        chunkSectionBuffer.close();
     }
 
     private record CachedBlockEntityState(BlockEntityRenderState state, BlockPos pos) {}

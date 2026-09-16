@@ -4,7 +4,6 @@ import com.lirxowo.nbtexporter.NBTExporter;
 import com.lirxowo.nbtexporter.exporter.core.StructureScene;
 import com.lirxowo.nbtexporter.exporter.render.StructureRenderer;
 import com.mojang.blaze3d.platform.InputConstants;
-import com.mojang.blaze3d.platform.Window;
 import com.lirxowo.nbtexporter.NBTLang;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.DeltaTracker;
@@ -23,6 +22,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public class StructureExportScreen extends Screen {
@@ -45,6 +46,8 @@ public class StructureExportScreen extends Screen {
 
     private static final int SELECTED_RESOLUTION = 2048;
     private static final float SHIFT_SPEED_MULTIPLIER = 3.0f;
+    private static final Pattern DIGITS_PATTERN = Pattern.compile("\\d*");
+    private static final Pattern ANGLE_PATTERN = Pattern.compile("-?\\d*\\.?\\d*");
     private boolean pendingExport = false;
     private final String initialPath;
 
@@ -89,7 +92,7 @@ public class StructureExportScreen extends Screen {
         resolutionInput.setMaxLength(5);
         resolutionInput.setValue(String.valueOf(SELECTED_RESOLUTION));
         resolutionInput.setHint(Component.literal("2048"));
-        resolutionInput.setFilter(s -> s.isEmpty() || s.matches("\\d+"));
+        installFilter(resolutionInput, DIGITS_PATTERN, _ -> {});
         addRenderableWidget(resolutionInput);
 
         addRenderableWidget(Button.builder(NBTLang.translateDirect("export.save"), _ -> pendingExport = true).bounds(centerX + 5, this.height - 30, 110, 20).build());
@@ -98,11 +101,9 @@ public class StructureExportScreen extends Screen {
         rotXInput = new EditBox(this.font, centerX - 125, angleY, 45, 20, Component.literal("RotX"));
         rotXInput.setMaxLength(7);
         rotXInput.setValue(String.format("%.1f", rotationX));
-        rotXInput.setFilter(s -> s.isEmpty() || s.equals("-") || s.matches("-?\\d*\\.?\\d*"));
-        rotXInput.setResponder(text -> {
+        installFilter(rotXInput, ANGLE_PATTERN, text -> {
             try {
-                float val = Float.parseFloat(text);
-                rotationX = Math.clamp(val, -90f, 90f);
+                rotationX = Math.clamp(Float.parseFloat(text), -90f, 90f);
             } catch (NumberFormatException ignored) {
             }
         });
@@ -111,8 +112,7 @@ public class StructureExportScreen extends Screen {
         rotYInput = new EditBox(this.font, centerX - 50, angleY, 45, 20, Component.literal("RotY"));
         rotYInput.setMaxLength(7);
         rotYInput.setValue(String.format("%.1f", rotationY));
-        rotYInput.setFilter(s -> s.isEmpty() || s.equals("-") || s.matches("-?\\d*\\.?\\d*"));
-        rotYInput.setResponder(text -> {
+        installFilter(rotYInput, ANGLE_PATTERN, text -> {
             try {
                 rotationY = Float.parseFloat(text);
             } catch (NumberFormatException ignored) {
@@ -146,6 +146,24 @@ public class StructureExportScreen extends Screen {
         if (initialPath != null && scene == null) {
             loadStructure();
         }
+    }
+
+    private void installFilter(EditBox box, Pattern pattern, Consumer<String> onValidInput) {
+        String[] lastAccepted = {box.getValue()};
+        boolean[] reverting = {false};
+        box.setResponder(text -> {
+            if (reverting[0]) {
+                return;
+            }
+            if (!pattern.matcher(text).matches()) {
+                reverting[0] = true;
+                box.setValue(lastAccepted[0]);
+                reverting[0] = false;
+                return;
+            }
+            lastAccepted[0] = text;
+            onValidInput.accept(text);
+        });
     }
 
     private void syncAngleInputs() {
@@ -224,24 +242,23 @@ public class StructureExportScreen extends Screen {
     @Override
     public void extractRenderState(@Nonnull GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
         if (!pathInput.isFocused() && !resolutionInput.isFocused() && !rotXInput.isFocused() && !rotYInput.isFocused()) {
-            Window window = minecraft.getWindow();
             DeltaTracker deltaTracker = minecraft.getDeltaTracker();
             float frameTicks = Math.max(deltaTracker.getRealtimeDeltaTicks(), 0.05f);
             float panSpeed = 0.02f * frameTicks / Math.max(zoom, 0.1f);
-            if (isShiftDown(window)) {
+            if (isShiftDown()) {
                 panSpeed *= SHIFT_SPEED_MULTIPLIER;
             }
 
-            if (InputConstants.isKeyDown(window, InputConstants.KEY_A)) {
+            if (InputConstants.isKeyDown(InputConstants.KEY_A)) {
                 panX += panSpeed;
             }
-            if (InputConstants.isKeyDown(window, InputConstants.KEY_D)) {
+            if (InputConstants.isKeyDown(InputConstants.KEY_D)) {
                 panX -= panSpeed;
             }
-            if (InputConstants.isKeyDown(window, InputConstants.KEY_W)) {
+            if (InputConstants.isKeyDown(InputConstants.KEY_W)) {
                 panY -= panSpeed;
             }
-            if (InputConstants.isKeyDown(window, InputConstants.KEY_S)) {
+            if (InputConstants.isKeyDown(InputConstants.KEY_S)) {
                 panY += panSpeed;
             }
         }
@@ -292,8 +309,8 @@ public class StructureExportScreen extends Screen {
         }
     }
 
-    private static boolean isShiftDown(Window window) {
-        return InputConstants.isKeyDown(window, InputConstants.KEY_LSHIFT) || InputConstants.isKeyDown(window, InputConstants.KEY_RSHIFT);
+    private static boolean isShiftDown() {
+        return InputConstants.isKeyDown(InputConstants.KEY_LSHIFT) || InputConstants.isKeyDown(InputConstants.KEY_RSHIFT);
     }
 
     private void doExport() {
@@ -374,7 +391,7 @@ public class StructureExportScreen extends Screen {
         double mouseY = event.y();
         int button = event.button();
 
-        if (button == 0 && showSuggestions && !TAB_COMPLETION_LIST.isEmpty()) {
+        if (button == InputConstants.MOUSE_BUTTON_LEFT && showSuggestions && !TAB_COMPLETION_LIST.isEmpty()) {
             int dropX = pathInput.getX();
             int dropY = pathInput.getY() + pathInput.getHeight();
             int dropW = pathInput.getWidth();
@@ -396,7 +413,7 @@ public class StructureExportScreen extends Screen {
             return true;
         }
 
-        if (button == 0 && mouseY > 35 && mouseY < this.height - 40) {
+        if (button == InputConstants.MOUSE_BUTTON_LEFT && mouseY > 35 && mouseY < this.height - 40) {
             dragging = true;
             return true;
         }
@@ -406,7 +423,7 @@ public class StructureExportScreen extends Screen {
 
     @Override
     public boolean mouseReleased(@Nonnull MouseButtonEvent event) {
-        if (event.button() == 0) {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             dragging = false;
         }
         return super.mouseReleased(event);
@@ -414,7 +431,7 @@ public class StructureExportScreen extends Screen {
 
     @Override
     public boolean mouseDragged(@Nonnull MouseButtonEvent event, double dragX, double dragY) {
-        if (dragging && event.button() == 0 && !angleLocked) {
+        if (dragging && event.button() == InputConstants.MOUSE_BUTTON_LEFT && !angleLocked) {
             rotationY += (float) dragX * 0.5f;
             rotationX += (float) dragY * 0.5f;
             rotationX = Math.clamp(rotationX, -90f, 90f);

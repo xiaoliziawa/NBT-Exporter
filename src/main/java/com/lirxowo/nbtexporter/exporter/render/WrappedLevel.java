@@ -19,14 +19,12 @@ import net.minecraft.world.clock.ClockManager;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.flag.FeatureFlagSet;
-import net.minecraft.world.item.alchemy.PotionBrewing;
 import net.minecraft.world.item.crafting.RecipeAccess;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.FuelValues;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkSource;
 import net.minecraft.world.level.entity.EntityAccess;
@@ -112,11 +110,6 @@ public class WrappedLevel extends Level {
     }
 
     @Override
-    public PotionBrewing potionBrewing() {
-        return host.potionBrewing();
-    }
-
-    @Override
     public RecipeAccess recipeAccess() {
         return host.recipeAccess();
     }
@@ -129,11 +122,6 @@ public class WrappedLevel extends Level {
     @Override
     public EnvironmentAttributeSystem environmentAttributes() {
         return host.environmentAttributes();
-    }
-
-    @Override
-    public FuelValues fuelValues() {
-        return host.fuelValues();
     }
 
     @Override

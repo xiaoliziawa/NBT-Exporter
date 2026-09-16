@@ -1,12 +1,13 @@
 package com.lirxowo.nbtexporter.exporter.render;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.systems.GpuDevice;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexSorting;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.BlockModelLighter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
@@ -115,7 +116,7 @@ class MeshBuildJob {
         BufferBuilder builder = builders.get(layer);
         if (builder == null) {
             ByteBufferBuilder byteBuffer = new ByteBufferBuilder(layer.bufferSize());
-            builder = new BufferBuilder(byteBuffer, com.mojang.blaze3d.PrimitiveTopology.QUADS, layer.vertexFormat());
+            builder = new BufferBuilder(byteBuffer, PrimitiveTopology.QUADS, layer.vertexFormat());
             byteBuffers.put(layer, byteBuffer);
             builders.put(layer, builder);
         }

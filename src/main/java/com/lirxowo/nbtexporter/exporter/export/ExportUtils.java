@@ -1,14 +1,14 @@
 package com.lirxowo.nbtexporter.exporter.export;
 
 import com.lirxowo.nbtexporter.NBTExporter;
-import com.mojang.blaze3d.GpuFormat;
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.blaze3d.textures.GpuTexture;
-import com.mojang.blaze3d.systems.CommandEncoder;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.textures.GpuTexture;
 import net.minecraft.client.Minecraft;
 
 import java.nio.file.Files;
@@ -21,7 +21,7 @@ public final class ExportUtils {
     private ExportUtils() {}
 
     public static TextureTarget createExportFbo(int width, int height) {
-        return new TextureTarget("nbtexporter_export", width, height, true, GpuFormat.RGBA8_UNORM);
+        return new TextureTarget("nbtexporter_export", width, height, GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
     }
 
     public static void captureTransparent(TextureTarget fbo, int width, int height, Path outputPath, Minecraft mc, Consumer<Path> onSuccess, Consumer<Exception> onError) {

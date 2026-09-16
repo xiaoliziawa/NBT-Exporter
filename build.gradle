@@ -67,9 +67,6 @@ dependencies {
     compileOnly 'org.projectlombok:lombok:1.18.46'
     annotationProcessor 'org.projectlombok:lombok:1.18.46'
 
-    // 以下第三方模组依赖暂未更新到 26.2,暂时注释。恢复时需:
-    //   1) 在 settings.gradle 的 dependencyResolutionManagement.repositories 启用 cursemaven 仓库
-    //   2) 将版本号更新为各自的 26.2 构建
     // Immersive Engineering
     // implementation "curse.maven:immersive-engineering-231951:6733669"
     // Mekanism
