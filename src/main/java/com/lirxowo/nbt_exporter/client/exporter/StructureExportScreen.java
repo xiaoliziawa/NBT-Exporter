@@ -16,8 +16,12 @@ import javax.annotation.Nonnull;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public class StructureExportScreen extends Screen {
@@ -35,6 +39,9 @@ public class StructureExportScreen extends Screen {
     private float panX = 0f;
     private float panY = 0f;
     private boolean dragging = false;
+    private boolean angleInputsDirty;
+    private final DecimalFormat angleFormat = new DecimalFormat("0.0", DecimalFormatSymbols.getInstance(Locale.ROOT));
+    private static final Pattern ANGLE_INPUT = Pattern.compile("-?\\d*\\.?\\d*");
     private boolean angleLocked = false;
     private Checkbox saveConfigCheckbox;
 
@@ -119,9 +126,10 @@ public class StructureExportScreen extends Screen {
                 Component.literal("RotX")
         );
         rotXInput.setMaxLength(7);
-        rotXInput.setValue(String.format("%.1f", rotationX));
-        rotXInput.setFilter(s -> s.isEmpty() || s.equals("-") || s.matches("-?\\d*\\.?\\d*"));
+        rotXInput.setValue(angleFormat.format(rotationX));
+        rotXInput.setFilter(ANGLE_INPUT.asMatchPredicate());
         rotXInput.setResponder((text) -> {
+            if (!rotXInput.isFocused()) return;
             try {
                 float val = Float.parseFloat(text);
                 rotationX = Math.max(-90f, Math.min(90f, val));
@@ -139,9 +147,10 @@ public class StructureExportScreen extends Screen {
                 Component.literal("RotY")
         );
         rotYInput.setMaxLength(7);
-        rotYInput.setValue(String.format("%.1f", rotationY));
-        rotYInput.setFilter(s -> s.isEmpty() || s.equals("-") || s.matches("-?\\d*\\.?\\d*"));
+        rotYInput.setValue(angleFormat.format(rotationY));
+        rotYInput.setFilter(ANGLE_INPUT.asMatchPredicate());
         rotYInput.setResponder((text) -> {
+            if (!rotYInput.isFocused()) return;
             try {
                 rotationY = Float.parseFloat(text);
             } catch (NumberFormatException ignored) {
@@ -199,11 +208,24 @@ public class StructureExportScreen extends Screen {
     }
 
     private void syncAngleInputs() {
-        if (rotXInput != null && !rotXInput.isFocused()) {
-            rotXInput.setValue(String.format("%.1f", rotationX));
+        syncAngleInput(rotXInput, rotationX);
+        syncAngleInput(rotYInput, rotationY);
+        angleInputsDirty = false;
+    }
+
+    private void syncAngleInput(EditBox input, float angle) {
+        if (input.isFocused()) return;
+        String formatted = angleFormat.format(angle);
+        if (!formatted.equals(input.getValue())) {
+            input.setValue(formatted);
         }
-        if (rotYInput != null && !rotYInput.isFocused()) {
-            rotYInput.setValue(String.format("%.1f", rotationY));
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (angleInputsDirty) {
+            syncAngleInputs();
         }
     }
 
@@ -525,6 +547,7 @@ public class StructureExportScreen extends Screen {
 
         // 没有控件处理时，才启动预览区域拖拽
         if (button == 0 && mouseY > 35 && mouseY < this.height - 40) {
+            setFocused(null);
             dragging = true;
             return true;
         }
@@ -536,6 +559,7 @@ public class StructureExportScreen extends Screen {
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
         if (button == 0) {
             dragging = false;
+            if (angleInputsDirty) syncAngleInputs();
         }
         return super.mouseReleased(mouseX, mouseY, button);
     }
@@ -546,7 +570,7 @@ public class StructureExportScreen extends Screen {
             rotationY += (float) dragX * 0.5f;
             rotationX += (float) dragY * 0.5f;
             rotationX = Math.max(-90f, Math.min(90f, rotationX));
-            syncAngleInputs();
+            angleInputsDirty = true;
             return true;
         }
         return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);

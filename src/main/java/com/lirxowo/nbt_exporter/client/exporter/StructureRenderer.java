@@ -23,6 +23,7 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
 import net.minecraft.client.renderer.block.ModelBlockRenderer;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -31,6 +32,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -39,7 +41,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraftforge.client.model.data.ModelData;
 import org.jetbrains.annotations.NotNull;
 import org.joml.Matrix4f;
-import org.joml.Vector3f;
 import org.lwjgl.opengl.GL11;
 
 import javax.annotation.Nullable;
@@ -53,10 +54,7 @@ import java.util.function.Consumer;
 
 public class StructureRenderer implements AutoCloseable {
 
-    /**
-     * 禁用视锥体裁剪的 Frustum，解决 Create 传送带等 BlockEntityRenderer
-     * 使用玩家摄像机视锥体裁剪物品的问题（SafeBlockEntityRenderer.shouldCullItem）。
-     */
+    /** 离屏预览中的物品不使用玩家摄像机的视锥体裁剪。 */
     private static final Frustum NO_CULL_FRUSTUM = new Frustum(
             new Matrix4f().identity(), new Matrix4f().identity()
     ) {
@@ -86,10 +84,13 @@ public class StructureRenderer implements AutoCloseable {
 
     private final StructureScene scene;
     private final VirtualBlockLevel virtualLevel;
+    private final int sceneLight;
+    private final MultiBufferSource.BufferSource sceneBuffers;
+    private final SceneItemBuffers blockEntityBuffers;
 
     private final Map<RenderType, VertexBuffer> blockVBOs = new HashMap<>();
     @Nullable
-    private VertexBuffer translucentBlockVBO;
+    private TranslucentBlockBuffer translucentBlocks;
     @Nullable
     private VertexBuffer fluidVBO;
     private boolean vbosBuilt;
@@ -101,6 +102,10 @@ public class StructureRenderer implements AutoCloseable {
         this.virtualLevel.initEntities(scene.getEntities());
         this.virtualLevel.refreshTransmitterConnections();
         this.virtualLevel.updateNeighborStates();
+        this.sceneLight = LightTexture.pack(virtualLevel.getBrightness(LightLayer.BLOCK, BlockPos.ZERO),
+                virtualLevel.getBrightness(LightLayer.SKY, BlockPos.ZERO));
+        this.sceneBuffers = Minecraft.getInstance().renderBuffers().bufferSource();
+        this.blockEntityBuffers = new SceneItemBuffers(sceneBuffers, sceneLight);
     }
 
     // 公共渲染入口
@@ -117,9 +122,7 @@ public class StructureRenderer implements AutoCloseable {
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
 
-        MultiBufferSource.BufferSource bufferSource = mc.renderBuffers().bufferSource();
-        renderScene(new PoseStack(), bufferSource);
-        bufferSource.endBatch();
+        renderScene(new PoseStack());
 
         RenderSystem.disableBlend();
         teardownCamera();
@@ -158,9 +161,7 @@ public class StructureRenderer implements AutoCloseable {
         setupCamera(rotX, rotY, zoom, panX, panY, aspect);
         Lighting.setupFor3DItems();
 
-        MultiBufferSource.BufferSource bufferSource = mc.renderBuffers().bufferSource();
-        renderScene(new PoseStack(), bufferSource);
-        bufferSource.endBatch();
+        renderScene(new PoseStack());
 
         NativeImage image;
         try {
@@ -233,7 +234,7 @@ public class StructureRenderer implements AutoCloseable {
 
     // 场景渲染
 
-    private void renderScene(PoseStack stack, MultiBufferSource.BufferSource source) {
+    private void renderScene(PoseStack stack) {
         Minecraft mc = Minecraft.getInstance();
         BlockRenderDispatcher dispatcher = mc.getBlockRenderer();
 
@@ -242,18 +243,18 @@ public class StructureRenderer implements AutoCloseable {
         if (!vbosBuilt) {
             buildVBOs(dispatcher);
         }
-        buildTranslucentBlockVBO(dispatcher);
-
         drawBlockVBOs();
-        drawTranslucentBlockVBO();
+        if (translucentBlocks != null) {
+            drawVertexBuffer(translucentBlocks.sortedBuffer(), RenderType.translucent());
+        }
 
-        renderBlockEntities(mc, source);
-        source.endBatch();
+        renderBlockEntities(mc.getBlockEntityRenderDispatcher());
+        sceneBuffers.endBatch();
 
         drawFluidVBO();
 
-        renderEntities(stack, mc, source);
-        source.endBatch();
+        renderEntities(stack, mc, sceneBuffers);
+        sceneBuffers.endBatch();
 
         restoreFrustumCulling(savedFrustum);
     }
@@ -268,17 +269,15 @@ public class StructureRenderer implements AutoCloseable {
 
         Map<RenderType, BufferBuilder> builders = new HashMap<>();
         for (RenderType renderType : RenderType.chunkBufferLayers()) {
-            if (renderType == RenderType.translucent()) {
-                continue;
-            }
-            BufferBuilder builder = new BufferBuilder(256 * 1024);
+            BufferBuilder builder = new BufferBuilder(RenderType.MEDIUM_BUFFER_SIZE);
             builder.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
             builders.put(renderType, builder);
         }
 
         forEachModelBlock((pos, state) -> {
-            ModelData modelData = getModelData(pos, state, dispatcher);
-            BakedModel model = new ExporterCulledBakedModel(dispatcher.getBlockModel(state), virtualLevel, pos, state);
+            BakedModel blockModel = dispatcher.getBlockModel(state);
+            ModelData modelData = getModelData(pos, state, blockModel);
+            BakedModel model = new ExporterCulledBakedModel(blockModel, virtualLevel, pos, state);
             random.setSeed(state.getSeed(pos));
 
             for (RenderType renderType : model.getRenderTypes(state, random, modelData)) {
@@ -301,7 +300,12 @@ public class StructureRenderer implements AutoCloseable {
         });
 
         for (Map.Entry<RenderType, BufferBuilder> entry : builders.entrySet()) {
-            BufferBuilder.RenderedBuffer rendered = entry.getValue().endOrDiscardIfEmpty();
+            BufferBuilder builder = entry.getValue();
+            if (entry.getKey() == RenderType.translucent() && !builder.isCurrentBatchEmpty()) {
+                translucentBlocks = new TranslucentBlockBuffer(builder);
+                continue;
+            }
+            BufferBuilder.RenderedBuffer rendered = builder.endOrDiscardIfEmpty();
             if (rendered != null) {
                 VertexBuffer vbo = new VertexBuffer(VertexBuffer.Usage.STATIC);
                 vbo.bind();
@@ -316,55 +320,6 @@ public class StructureRenderer implements AutoCloseable {
         buildFluidVBO(dispatcher);
 
         vbosBuilt = true;
-    }
-
-    private void buildTranslucentBlockVBO(BlockRenderDispatcher dispatcher) {
-        if (translucentBlockVBO != null) {
-            translucentBlockVBO.close();
-            translucentBlockVBO = null;
-        }
-
-        PoseStack poseStack = new PoseStack();
-        RandomSource random = RandomSource.create();
-        ModelBlockRenderer modelRenderer = dispatcher.getModelRenderer();
-        BufferBuilder builder = new BufferBuilder(256 * 1024);
-        builder.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.BLOCK);
-
-        forEachModelBlock((pos, state) -> {
-            ModelData modelData = getModelData(pos, state, dispatcher);
-            BakedModel model = new ExporterCulledBakedModel(dispatcher.getBlockModel(state), virtualLevel, pos, state);
-            random.setSeed(state.getSeed(pos));
-            if (!model.getRenderTypes(state, random, modelData).contains(RenderType.translucent())) {
-                return;
-            }
-
-            poseStack.pushPose();
-            poseStack.translate(pos.getX(), pos.getY(), pos.getZ());
-            modelRenderer.tesselateBlock(
-                    virtualLevel, model, state, pos, poseStack, builder,
-                    true, random, state.getSeed(pos),
-                    OverlayTexture.NO_OVERLAY, modelData, RenderType.translucent()
-            );
-            poseStack.popPose();
-        });
-
-        builder.setQuadSorting(createTranslucentSorting());
-        BufferBuilder.RenderedBuffer rendered = builder.endOrDiscardIfEmpty();
-        if (rendered != null) {
-            translucentBlockVBO = new VertexBuffer(VertexBuffer.Usage.STATIC);
-            translucentBlockVBO.bind();
-            translucentBlockVBO.upload(rendered);
-            VertexBuffer.unbind();
-        }
-    }
-
-    private VertexSorting createTranslucentSorting() {
-        Matrix4f modelView = new Matrix4f(RenderSystem.getModelViewMatrix());
-        return VertexSorting.byDistance(center -> {
-            Vector3f transformed = new Vector3f(center);
-            modelView.transformPosition(transformed);
-            return -transformed.z();
-        });
     }
 
     private void forEachSceneBlock(BiConsumer<BlockPos, BlockState> consumer) {
@@ -429,10 +384,6 @@ public class StructureRenderer implements AutoCloseable {
         }
     }
 
-    private void drawTranslucentBlockVBO() {
-        drawVertexBuffer(translucentBlockVBO, RenderType.translucent());
-    }
-
     private void drawFluidVBO() {
         drawVertexBuffer(fluidVBO, RenderType.translucent());
     }
@@ -461,9 +412,9 @@ public class StructureRenderer implements AutoCloseable {
         }
         blockVBOs.clear();
 
-        if (translucentBlockVBO != null) {
-            translucentBlockVBO.close();
-            translucentBlockVBO = null;
+        if (translucentBlocks != null) {
+            translucentBlocks.close();
+            translucentBlocks = null;
         }
 
         if (fluidVBO != null) {
@@ -481,7 +432,7 @@ public class StructureRenderer implements AutoCloseable {
 
     // 方块数据辅助
 
-    private ModelData getModelData(BlockPos pos, BlockState state, BlockRenderDispatcher dispatcher) {
+    private ModelData getModelData(BlockPos pos, BlockState state, BakedModel bakedModel) {
         ModelData modelData = ModelData.EMPTY;
         BlockEntity blockEntity = virtualLevel.getBlockEntity(pos);
 
@@ -499,15 +450,14 @@ public class StructureRenderer implements AutoCloseable {
             }
         }
 
-        BakedModel bakedModel = dispatcher.getBlockModel(state);
         return bakedModel.getModelData(virtualLevel, pos, state, modelData);
     }
 
     // 每帧渲染（BlockEntity / Entity 有动画，不缓存）
 
-    private void renderBlockEntities(Minecraft mc, MultiBufferSource.BufferSource source) {
+    private void renderBlockEntities(BlockEntityRenderDispatcher dispatcher) {
         for (BlockEntity blockEntity : virtualLevel.getRenderedBlockEntities()) {
-            BlockEntityRenderer<BlockEntity> renderer = mc.getBlockEntityRenderDispatcher().getRenderer(blockEntity);
+            BlockEntityRenderer<BlockEntity> renderer = dispatcher.getRenderer(blockEntity);
             if (renderer == null) {
                 continue;
             }
@@ -517,7 +467,7 @@ public class StructureRenderer implements AutoCloseable {
             pose.translate(pos.getX(), pos.getY(), pos.getZ());
 
             try {
-                renderer.render(blockEntity, 0f, pose, source, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                renderer.render(blockEntity, 0f, pose, blockEntityBuffers, sceneLight, OverlayTexture.NO_OVERLAY);
             } catch (Exception ignored) {
             }
         }
@@ -529,7 +479,7 @@ public class StructureRenderer implements AutoCloseable {
                 stack.pushPose();
                 mc.getEntityRenderDispatcher().render(
                         entity, entity.getX(), entity.getY(), entity.getZ(),
-                        entity.getYRot(), 0f, stack, source, LightTexture.FULL_BRIGHT
+                        entity.getYRot(), 0f, stack, source, sceneLight
                 );
                 stack.popPose();
             } catch (Exception ignored) {
