@@ -86,9 +86,6 @@ repositories {
         url = 'https://modmaven.dev/'
     }
     maven {
-        url = 'https://maven.createmod.net/'
-    }
-    maven {
         url = 'https://maven.blamejared.com'
     }
     maven {

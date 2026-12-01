@@ -7,10 +7,6 @@ public interface ICheckModLoaded {
         return ModList.get().isLoaded(modid);
     }
 
-    static boolean hasCreate() {
-        return hasMod("create");
-    }
-
     static boolean hasIE() {
         return hasMod("immersiveengineering");
     }
